@@ -113,6 +113,10 @@ void HistoryAndScheduling() {
     Check(Near(WidgetHeightForTaskbar(std::numeric_limits<double>::quiet_NaN()), 38),
           "invalid layout measurement must not propagate");
     Check(FormatCapacity(0.4, 0.5, true) == L"0.4/0.5G", "512 MiB capacity must not show zero");
+    Check(FormatCapacity(15.1, 15.6719, true) == L"15.1/15.7G",
+          "fractional VRAM total must not round up to a whole card");
+    Check(FormatCapacity(2.3, 24.0, true) == L"2.3/24G", "whole total stays without decimals");
+    Check(FormatCapacity(62.1, 95.75, true) == L"62.1/95.8G", "fractional RAM total keeps one decimal");
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
     std::string originalLocale = locale ? locale : "C";
     // Windows locale name; if unavailable, the ordinary checks still run.

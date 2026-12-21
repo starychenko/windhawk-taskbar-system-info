@@ -3971,12 +3971,11 @@ std::wstring FormatCapacity(double usedGb, double totalGb, bool available) {
         totalGb <= 0.0) {
         return L"--/--G";
     }
+    // A fractional total keeps one decimal at any size: a 16 GiB card that
+    // reports 15.67 GiB shows 15.7G, so used/total does not overstate free memory.
     double roundedTotalGb = std::round(totalGb);
     int totalDecimals =
-        totalGb < 1.0 ||
-                (totalGb < 4.0 && std::abs(totalGb - roundedTotalGb) >= 0.05)
-            ? 1
-            : 0;
+        totalGb < 1.0 || std::abs(totalGb - roundedTotalGb) >= 0.05 ? 1 : 0;
     return FormatFixed(usedGb, 1) + L"/" +
            FormatFixed(totalGb, totalDecimals) + L"G";
 }
