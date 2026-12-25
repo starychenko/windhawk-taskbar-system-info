@@ -3237,10 +3237,24 @@ LhmSelection SelectLhmTemperatures(
 
     if (!request.gpuFilter.empty()) {
         std::wstring gpuFilter = ToLower(request.gpuFilter);
+        int bestScore = -1;
         for (const auto& item : hardware) {
+            // A filter that names a card means its main temperature, and
+            // nothing else while that sensor has no reading. Hot spot and
+            // memory have to be named by their own label.
+            bool card = item.id.starts_with(L"/gpu-");
+            bool cardNamed =
+                card && Contains(ToLower(item.name + L" " + item.id), gpuFilter);
             for (const auto& sensor : item.sensors) {
-                if (!result.gpu && sensor.celsius &&
-                    MatchesLhmFilter(item, sensor, gpuFilter)) {
+                int score = -1;
+                if (cardNamed) {
+                    score = LhmGpuScore(sensor);
+                } else if (sensor.celsius &&
+                           MatchesLhmFilter(item, sensor, gpuFilter)) {
+                    score = card ? std::max(LhmGpuScore(sensor), 0) : 0;
+                }
+                if (score > bestScore) {
+                    bestScore = score;
                     result.gpu = sensor.celsius;
                 }
             }
