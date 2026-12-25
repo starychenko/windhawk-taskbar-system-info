@@ -107,6 +107,8 @@ $compilerArguments = @(
     '-lgdiplus'
     '-liphlpapi'
     '-lws2_32'
+    '-ldwmapi'
+    '-lversion'
 )
 
 Push-Location $compilerWorkingDirectory

@@ -11,7 +11,7 @@
 // @license         GPL-3.0
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -lws2_32 -DWIN32_LEAN_AND_MEAN
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -lws2_32 -ldwmapi -lversion -DWIN32_LEAN_AND_MEAN
 // ==/WindhawkMod==
 
 // Taskbar XAML discovery and window-thread marshaling are based on techniques
@@ -687,6 +687,12 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   $description: "Move the live widget with a hand cursor; red indicates no space. Drag between taskbars, Enter to save, Esc to cancel, Home to reset. Disabled by default. Set Ctrl/Alt/Shift/Win plus A-Z, 0-9 or F1-F24; empty disables it. Avoid combinations used by other apps or AltGr."
   $description:uk-UA: "Переміщення живого віджета з курсором руки; червоне підсвічування означає брак місця. Перетягуйте між панелями; Enter зберігає, Esc скасовує, Home готує скидання. Типово вимкнено. Ctrl/Alt/Shift/Win та A-Z, 0-9 або F1-F24; порожнє значення вимикає. Уникайте комбінацій інших програм та AltGr."
 
+- detailsPanel: false
+  $name: Open the details panel by clicking the widget
+  $name:uk-UA: Відкривати панель подробиць клацанням по віджету
+  $description: "A click on the widget shows which apps load this PC. While this is on, the CPU percentage is the share of time the processor is busy, in the widget and in the panel, because only then do the apps add up to it. The usual number also counts turbo speed, so it is often higher. When this is off, the widget does not react to clicks."
+  $description:uk-UA: "Клацання по віджету показує, які програми навантажують цей ПК. Поки це увімкнено, відсоток CPU у віджеті й на панелі означає частку часу, коли процесор зайнятий, бо лише тоді програми в сумі дають це число. Звичайне число враховує ще й турбочастоту, тому часто більше. Коли вимкнено, віджет не реагує на клацання."
+
 - reserveSpace: false
   $name: Reserve space before the Start button
   $name:uk-UA: Резервувати місце перед кнопкою Пуск
@@ -915,9 +921,13 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <windows.h>
+#include <appmodel.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
+#include <winioctl.h>
+#include <winternl.h>
 // Keep Winsock definitions before IP Helper; the Windhawk headers depend on it.
 #include <winsock2.h>
 #include <ws2ipdef.h>
@@ -939,6 +949,7 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <iterator>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -951,6 +962,7 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 
 #undef GetCurrentTime
 
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Text.h>
@@ -1077,6 +1089,7 @@ struct ModSettings {
     bool showNetwork = false;
     bool allMonitors = false;
     bool networkBits = false;
+    bool detailsPanel = false;
     WidgetLayoutMode preferredLayout = WidgetLayoutMode::Full;
     bool showCpuGraph = true, showGpuGraph = true;
     int reserveGap = 8;
@@ -1207,9 +1220,11 @@ PDH_HQUERY g_pdhQuery = nullptr;  // GPU-only: recovery must not reset CPU count
 PDH_HQUERY g_cpuPdhQuery = nullptr;
 std::chrono::steady_clock::time_point g_nextCpuPdhCounterRetry{};
 PDH_HCOUNTER g_cpuUtilityCounter = nullptr;
+PDH_HCOUNTER g_cpuPerformanceCounter = nullptr;  // For the details panel.
 PDH_HCOUNTER g_gpuCounter = nullptr;
 PDH_HCOUNTER g_vramCounter = nullptr;
 PDH_HCOUNTER g_sharedVramCounter = nullptr;
+PDH_HCOUNTER g_processVramCounter = nullptr;  // While a details panel is open.
 PDH_HCOUNTER g_thermalZoneCounter = nullptr;
 std::chrono::steady_clock::time_point g_nextPdhCounterRetry{};
 std::chrono::steady_clock::time_point g_nextPdhRecovery{};
@@ -1267,6 +1282,7 @@ struct MetricsSnapshot {
     bool netAvailable = false;
     std::optional<double> cpuTemp;
     std::optional<double> gpuTemp;
+    double gpuFanRpm = 0.0;  // 0 while unknown.
     TemperatureProvider cpuTempProvider = TemperatureProvider::None;
     TemperatureProvider gpuTempProvider = TemperatureProvider::None;
 };
@@ -1286,6 +1302,12 @@ std::mutex g_metricsWorkerMutex;
 std::atomic<bool> g_stopMetricsWorker{false};
 HANDLE g_metricsWorkerWakeEvent = nullptr;
 [[clang::no_destroy]] std::optional<std::thread> g_metricsWorker;
+
+// The details panel's data, described where it is collected.
+std::atomic<bool> g_panelOpen{false};
+void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings);
+void PreparePanelSources();
+void ClosePanelSources();
 
 std::wstring GetStringSetting(PCWSTR name) {
     return WindhawkUtils::StringSetting::make(name).get();
@@ -1391,6 +1413,7 @@ void LoadSettings() {
     settings.showNetwork = Wh_GetIntSetting(L"showNetwork") != 0;
     settings.allMonitors = Wh_GetIntSetting(L"allMonitors") != 0;
     settings.networkBits = GetStringSetting(L"networkUnit") == L"bits";
+    settings.detailsPanel = Wh_GetIntSetting(L"detailsPanel") != 0;
     settings.updateInterval =
         std::clamp(Wh_GetIntSetting(L"updateInterval"), 1, 10);
     settings.historySeconds =
@@ -4690,6 +4713,7 @@ void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
     if (auto perfData = ReadGpuPerfData(settings)) {
         snapshot.gpuTemp = perfData->Temperature / 10.0;
         snapshot.gpuTempProvider = TemperatureProvider::WindowsD3dkmt;
+        snapshot.gpuFanRpm = perfData->FanRPM;
     }
 }
 
@@ -4732,6 +4756,7 @@ void ClosePdhQuery() {
     g_gpuCounter = nullptr;
     g_vramCounter = nullptr;
     g_sharedVramCounter = nullptr;
+    g_processVramCounter = nullptr;
 }
 
 void CloseCpuPdhQuery() {
@@ -4740,6 +4765,7 @@ void CloseCpuPdhQuery() {
         g_cpuPdhQuery = nullptr;
     }
     g_cpuUtilityCounter = nullptr;
+    g_cpuPerformanceCounter = nullptr;
     g_thermalZoneCounter = nullptr;
 }
 
@@ -4811,8 +4837,13 @@ bool EnsureCpuPdhQuery(const ModSettings& settings) {
         PdhRemoveCounter(g_thermalZoneCounter);
         g_thermalZoneCounter = nullptr;
     }
+    if (!settings.detailsPanel && g_cpuPerformanceCounter) {
+        PdhRemoveCounter(g_cpuPerformanceCounter);
+        g_cpuPerformanceCounter = nullptr;
+    }
     if (g_cpuPdhQuery && g_cpuUtilityCounter &&
-        (!needsThermal || g_thermalZoneCounter)) {
+        (!needsThermal || g_thermalZoneCounter) &&
+        (!settings.detailsPanel || g_cpuPerformanceCounter)) {
         return false;
     }
     if (now < g_nextCpuPdhCounterRetry) {
@@ -4835,7 +4866,14 @@ bool EnsureCpuPdhQuery(const ModSettings& settings) {
             g_cpuPdhQuery, g_thermalZoneCounter,
             L"\\Thermal Zone Information(*)\\Temperature", L"Windows thermal-zone");
     }
-    if (!g_cpuUtilityCounter && !g_thermalZoneCounter) {
+    if (settings.detailsPanel) {
+        added |= AddPdhCounter(
+            g_cpuPdhQuery, g_cpuPerformanceCounter,
+            L"\\Processor Information(_Total)\\% Processor Performance",
+            L"CPU speed");
+    }
+    if (!g_cpuUtilityCounter && !g_thermalZoneCounter &&
+        !g_cpuPerformanceCounter) {
         CloseCpuPdhQuery();
         return false;
     }
@@ -5196,7 +5234,10 @@ void ReadPdhMetrics(MetricsSnapshot& snapshot, const ModSettings& settings) {
     bool cpuPrimed = EnsureCpuPdhQuery(settings);
     if (g_cpuPdhQuery && !cpuPrimed) {
         if (PdhCollectQueryData(g_cpuPdhQuery) == ERROR_SUCCESS) {
-            if (auto cpuUtility = ReadCpuUtility()) {
+            // The apps of the details panel add up to the time-based number.
+            auto cpuUtility = settings.detailsPanel ? std::optional<double>{}
+                                                    : ReadCpuUtility();
+            if (cpuUtility) {
                 snapshot.cpu = *cpuUtility;
                 snapshot.cpuAvailable = true;
             }
@@ -5446,6 +5487,11 @@ SampleTime AdvanceSampleDeadline(SampleTime previous,
     return previous + interval * ((now - previous) / interval + 1);
 }
 
+// An open details panel is refreshed every second.
+std::chrono::seconds MetricsInterval(const ModSettings& settings) {
+    return std::chrono::seconds(g_panelOpen ? 1 : settings.updateInterval);
+}
+
 void MetricsWorkerProc() {
     // An exception that left this thread would end Explorer. The interrupted
     // step is skipped and the next one starts from the usual state.
@@ -5462,12 +5508,12 @@ void MetricsWorkerProc() {
             }
         }
     };
-    guarded([] {
-        auto settings = CurrentSettings();
+    auto appliedSettings = CurrentSettings();
+    guarded([&] {
         ReadCpuUsage();
-        EnsureCpuPdhQuery(*settings);
+        EnsureCpuPdhQuery(*appliedSettings);
         EnsurePdhQuery();
-        PrepareTemperatures(*settings);
+        PrepareTemperatures(*appliedSettings);
     });
 
     auto nextSample = std::chrono::steady_clock::now() +
@@ -5495,6 +5541,15 @@ void MetricsWorkerProc() {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         } else if (waitResult == WAIT_OBJECT_0) {
             settings = CurrentSettings();
+            if (settings == appliedSettings) {
+                // A details panel has opened; the settings are the same.
+                guarded(PreparePanelSources);
+                nextSample = std::min(nextSample,
+                                      std::chrono::steady_clock::now() +
+                                          MetricsInterval(*settings));
+                continue;
+            }
+            appliedSettings = settings;
             guarded([&] {
                 ReadCpuUsage();
                 InvalidateGpuAdapterCache();
@@ -5507,8 +5562,8 @@ void MetricsWorkerProc() {
             });
             // No near-zero settings-change sample. The next measurement gets
             // a complete interval, while the UI may re-render the last sample.
-            nextSample = std::chrono::steady_clock::now() +
-                         std::chrono::seconds(settings->updateInterval);
+            nextSample =
+                std::chrono::steady_clock::now() + MetricsInterval(*settings);
             continue;
         } else {
             waitFailureLogged = false;
@@ -5527,11 +5582,12 @@ void MetricsWorkerProc() {
                 lastGpuProvider = snapshot.gpuTempProvider;
                 providersLogged = true;
             }
+            RecordPanelSample(snapshot, *settings);
             PublishMetrics(std::move(snapshot));
         });
         nextSample = AdvanceSampleDeadline(
             nextSample, std::chrono::steady_clock::now(),
-            std::chrono::seconds(settings->updateInterval));
+            MetricsInterval(*settings));
     }
     CloseMetricSources();
 }
@@ -5596,6 +5652,1946 @@ void StopMetricsWorker() {
     g_publishedMetrics.clear();
     g_latestMetricsSequence = 0;
 }
+
+// ===========================================================================
+// Details panel: the data. The panel reads PanelTotalsHistory() and
+// LatestPanelData() and nothing else from here. The metrics worker keeps the
+// totals, the drives and the GPU use of each process. A second thread, which
+// exists only while a panel is open, reads the process list and groups it into
+// apps.
+// ===========================================================================
+
+struct PanelTotals {  // One metrics sample. An empty value is unknown.
+    SampleTime at;
+    std::optional<double> cpu, ram, gpu, disk, cpuTemp, gpuTemp, diskTemp;
+};
+
+struct PanelAppPart {
+    std::wstring name;
+    uint32_t processes = 0;  // 0: all of them have finished in the last seconds.
+    double cpu = 0, memoryMb = 0;
+};
+
+struct PanelApp {
+    std::wstring key;   // Stable while the panel is open.
+    std::wstring name;  // Rows of Windows itself have fixed keys: "win:...".
+    std::wstring iconSource;  // Path of a program or empty; never shown.
+    uint32_t processes = 0, programs = 0;
+    // CPU and GPU, here and in the parts, are means of the last three refreshes.
+    double cpu = 0, memoryMb = 0, gpu = 0;
+    std::optional<double> vramMb;
+    bool isWindows = false;
+    std::vector<PanelAppPart> parts;  // By CPU; they add up to the app.
+    // Not averaged, since opening, up to 60 s.
+    std::vector<std::pair<SampleTime, float>> cpuHistory;
+};
+
+struct PanelDisk {
+    std::wstring volumes;  // "C:, D:"
+    std::wstring model;
+    bool ssd = false, system = false;
+    double freeGb = 0, totalGb = 0, active = 0, readMb = 0, writeMb = 0;
+    std::optional<double> temp;
+};
+
+struct PanelData {  // Never changes once it is published.
+    SampleTime at;
+    bool appsReady = false;  // The first loads need two refreshes.
+    std::vector<PanelApp> apps;
+    // Measured together with the apps: cpu is exactly the sum of the apps,
+    // finishedCpu and interruptsCpu.
+    double cpu = 0, finishedCpu = 0, interruptsCpu = 0;
+    double systemMemoryMb = 0;  // Used memory that belongs to no app.
+    std::wstring diskLeader;    // Name of an app; empty when in doubt.
+    std::vector<PanelDisk> disks;
+    std::wstring cpuName, gpuName;
+    double cpuGhz = 0;  // 0 while unknown.
+    std::optional<double> gpuFanRpm;
+};
+
+constexpr auto kPanelHistory = std::chrono::seconds(60);
+constexpr size_t kPanelMeanTicks = 3;
+
+// ---- Grouping rules. They work on a plain process table without system calls.
+
+enum class PanelOwner { Program, Windows, Linux, Tools };
+
+struct PanelProcess {
+    uint32_t pid = 0;
+    int64_t created = 0;  // As in the process list.
+    // Facts that never change while the process runs.
+    std::wstring path, file;  // file: lower case, without the folder.
+    std::wstring description, product, company, package, appName, service;
+    bool console = false, headless = false, updatesWindows = false;
+    // Filled by ClassifyPanelProcess. name starts as the name of the file.
+    std::wstring name, key, folder, vendor;
+    bool windowsPart = false, shell = false, embedded = false, linux = false;
+    // Seen at least once, which counts for as long as the process runs.
+    bool showedWindow = false, hadHiddenWindow = false;
+    bool finished = false;  // Exited after the previous refresh.
+    double cpu = 0, memoryMb = 0;
+    // The decision. A finished starter keeps it for what it left behind, so a
+    // row does not fall apart when the starter exits.
+    std::shared_ptr<PanelProcess> starter;
+    std::shared_ptr<PanelProcess> root;  // Null: the process itself.
+    PanelOwner owner = PanelOwner::Program;
+    // Used only by the thread that reads the process list.
+    winrt::handle handle;
+    int64_t cpuTime = 0;
+    uint64_t transferred = 0, transferredNow = 0;
+    std::optional<uint64_t> diskWork;
+    double diskWorkNow = 0;
+};
+
+struct PanelTable {
+    // A starter always comes before the programs it started.
+    std::vector<std::shared_ptr<PanelProcess>> processes;
+    std::unordered_map<uint32_t, std::shared_ptr<PanelProcess>> byPid;
+
+    // An id can belong to a younger process by now; that one started nothing.
+    std::shared_ptr<PanelProcess> Find(uint32_t pid, int64_t noLaterThan) const {
+        auto it = byPid.find(pid);
+        return it != byPid.end() && it->second->created <= noLaterThan
+                   ? it->second
+                   : nullptr;
+    }
+};
+
+struct PanelFolders {
+    std::wstring windows;             // Lower case with a trailing backslash,
+    std::vector<std::wstring> roots;  // like these; the longest first.
+};
+
+bool PanelNameIsOneOf(const std::wstring& name,
+                      std::initializer_list<std::wstring_view> names) {
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+// Without trademark signs and the like.
+std::wstring CleanPanelName(std::wstring name) {
+    for (std::wstring_view mark : {L"\u00AE", L"\u2122", L"(R)", L"(TM)",
+                                   L" (x64)", L" (64 bit)", L" (64-bit)",
+                                   L" (32 bit)", L" (32-bit)"}) {
+        for (size_t at; (at = name.find(mark)) != std::wstring::npos;) {
+            name.erase(at, mark.size());
+        }
+    }
+    while (!name.empty() && std::iswspace(name.back())) {
+        name.pop_back();
+    }
+    name.erase(0, std::min(name.find_first_not_of(L" \t"), name.size()));
+    return name;
+}
+
+// The first folder below the usual roots, or the second one when the first is
+// only a shelf for many programs or the name of the company. Empty when the
+// program has no folder of its own.
+std::wstring PanelInstallFolder(const std::wstring& path,
+                                const std::wstring& vendor,
+                                const std::vector<std::wstring>& roots) {
+    constexpr std::wstring_view kSteam = L"\\steamapps\\common\\";
+    if (path.size() < 3 || path[1] != L':') {
+        return {};  // On a network.
+    }
+    size_t start = 3;
+    if (size_t steam = path.find(kSteam); steam != std::wstring::npos) {
+        start = steam + kSteam.size();
+    } else {
+        for (const auto& root : roots) {
+            if (path.starts_with(root)) {
+                start = root.size();
+                break;
+            }
+        }
+    }
+    size_t end = path.find(L'\\', start);
+    if (end == std::wstring::npos) {
+        return {};
+    }
+    std::wstring first = path.substr(start, end - start);
+    bool shelf = PanelNameIsOneOf(
+        first, {L"common files", L"microsoft", L"games", L"program files",
+                L"program files (x86)", L"programs", L"apps", L"downloads",
+                L"desktop", L"documents"});
+    if (shelf || first == vendor) {
+        size_t second = path.find(L'\\', end + 1);
+        if (second != std::wstring::npos) {
+            end = second;
+        } else if (shelf) {
+            return {};
+        }
+    }
+    return path.substr(0, end);
+}
+
+void ClassifyPanelProcess(PanelProcess& process, const PanelFolders& folders) {
+    const std::wstring& file = process.file;
+    std::wstring path = ToLower(process.path);
+    std::wstring company = ToLower(process.company);
+    process.vendor = company.substr(0, company.find_first_of(L" ,."));
+
+    bool inWindows = path.starts_with(folders.windows);
+    bool systemPackage = process.package.ends_with(L"_cw5n1h2txyewy");
+    process.linux = file.starts_with(L"vmmem") ||
+                    (Contains(path, L"\\wsl\\") && file != L"wsl.exe");
+    process.windowsPart =
+        systemPackage ||
+        (process.package.empty() &&
+         (path.find(L'\\') == std::wstring::npos ||
+          (inWindows && (company.empty() || Contains(company, L"microsoft"))) ||
+          Contains(path, L"\\windows defender")));
+    process.shell =
+        PanelNameIsOneOf(
+            file, {L"cmd.exe", L"bash.exe", L"sh.exe", L"dash.exe", L"zsh.exe",
+                   L"pwsh.exe", L"powershell.exe", L"conhost.exe",
+                   L"openconsole.exe", L"timeout.exe", L"wscript.exe",
+                   L"cscript.exe", L"env.exe", L"winpty-agent.exe", L"wsl.exe",
+                   L"rundll32.exe", L"find.exe", L"findstr.exe", L"where.exe",
+                   L"tasklist.exe", L"reg.exe", L"chcp.com", L"more.com"}) ||
+        Contains(path, L"\\git\\usr\\bin\\") ||
+        Contains(path, L"\\git\\mingw64\\bin\\") ||
+        Contains(path, L"\\git\\bin\\");
+    process.embedded = file == L"msedgewebview2.exe" ||
+                       file == L"conhost.exe" ||
+                       file.starts_with(L"crashpad_handler");
+    if (!inWindows && !process.windowsPart) {
+        process.folder = PanelInstallFolder(path, process.vendor, folders.roots);
+    }
+    process.key = process.package.empty() || process.windowsPart
+                      ? L"app:" + path
+                      : L"pkg:" + process.package;
+
+    // The shorter of the two names in the file, unless one of them is empty,
+    // the name of the file again or the name of a whole suite.
+    // Some build systems put a checksum there.
+    std::wstring description = CleanPanelName(process.description);
+    std::wstring product = CleanPanelName(process.product);
+    if (Contains(product, L"Windows") || Contains(product, L"SHA1:") ||
+        Contains(product, L"Microsoft Office")) {
+        product.clear();
+    }
+    if (ToLower(description) == file || Contains(description, L"SHA1:") ||
+        (description.size() <= 3 && !product.empty())) {
+        description.clear();
+    }
+    if (file == L"conhost.exe") {
+        process.name = L"Console window host";
+    } else if (!description.empty() &&
+               (product.empty() || description.size() <= product.size())) {
+        process.name = std::move(description);
+    } else if (!product.empty()) {
+        process.name = std::move(product);
+    }
+}
+
+// consoleHost returns the id of the window host that serves a console program.
+template <typename F>
+void AddPanelProcess(PanelTable& table,
+                     std::shared_ptr<PanelProcess> process,
+                     uint32_t starterPid,
+                     F consoleHost) {
+    process->starter = table.Find(starterPid, process->created);
+    if (!process->starter && process->file != L"conhost.exe" &&
+        (process->console || process->shell)) {
+        // The starter is gone, but the program that opened this console is
+        // often still there: shell pipelines and compilers.
+        auto host = table.Find(consoleHost(), process->created);
+        process->starter = host ? host->starter : nullptr;
+    }
+    table.byPid[process->pid] = process;
+    table.processes.push_back(std::move(process));
+}
+
+void DropFinishedPanelProcesses(PanelTable& table) {
+    std::erase_if(table.processes, [&table](const auto& process) {
+        if (!process->finished) {
+            return false;
+        }
+        process->starter = nullptr;
+        process->handle.close();
+        auto it = table.byPid.find(process->pid);
+        if (it != table.byPid.end() && it->second == process) {
+            table.byPid.erase(it);
+        }
+        return true;
+    });
+}
+
+// Decides whether a program is a row of its own or belongs to its starter,
+// about which the same is already decided.
+void DecidePanelOwner(PanelProcess& process) {
+    const PanelProcess* starter = process.starter.get();
+    // Windows starts programs for everybody, so it owns none of them. Its
+    // command line tools don't count as Windows here.
+    bool byWindows = starter && starter->windowsPart && !starter->shell;
+    auto own = [&process](PanelOwner owner) {
+        process.owner = owner;
+        process.root = nullptr;
+    };
+    auto join = [&process, starter] {
+        process.owner = starter->owner;
+        process.root = starter->root ? starter->root : process.starter;
+    };
+
+    if (process.linux) {
+        own(PanelOwner::Linux);
+    } else if (process.headless) {
+        // A browser without windows works for the script that started it.
+        starter && !byWindows ? join() : own(PanelOwner::Tools);
+    } else if (process.embedded && starter) {
+        join();
+    } else if (process.key.starts_with(L"pkg:")) {
+        own(PanelOwner::Program);
+    } else if (!starter || byWindows) {
+        bool openedByUser = byWindows && (process.showedWindow ||
+                                          starter->file == L"explorer.exe");
+        own(process.shell && !openedByUser          ? PanelOwner::Tools
+            : process.windowsPart && !process.shell ? PanelOwner::Windows
+                                                    : PanelOwner::Program);
+    } else if (starter->owner == PanelOwner::Tools) {
+        // The real starter is gone, so the program goes by its own name.
+        process.shell || (process.windowsPart && !process.showedWindow)
+            ? join()
+            : own(PanelOwner::Program);
+    } else if (process.showedWindow && process.key != starter->key &&
+               !process.shell) {
+        own(PanelOwner::Program);
+    } else {
+        bool helper = process.windowsPart || process.shell || process.console ||
+                      !process.hadHiddenWindow ||
+                      (!process.folder.empty() &&
+                       process.folder == starter->folder) ||
+                      (!process.vendor.empty() &&
+                       process.vendor == starter->vendor);
+        // What is left has only hidden windows: a tray program.
+        helper ? join() : own(PanelOwner::Program);
+    }
+}
+
+struct PanelGroup {
+    std::wstring key, name, icon;
+    PanelOwner owner = PanelOwner::Program;
+    const PanelProcess* root = nullptr;
+    bool app = false;  // Has shown a window.
+    std::vector<const PanelProcess*> members;
+};
+
+// Key and name of a row, before NamePanelGroup finds a better name.
+std::pair<std::wstring, std::wstring> PanelRow(const PanelProcess& root,
+                                               PanelOwner owner) {
+    const std::wstring& file = root.file;
+    switch (owner) {
+        case PanelOwner::Linux:
+            return {L"wsl", L"Linux (WSL)"};
+        case PanelOwner::Tools:
+            return {L"tools", L"Command line tools"};
+        case PanelOwner::Program:
+            return {root.key, root.name};
+        case PanelOwner::Windows:
+            break;
+    }
+    if (file == L"explorer.exe") {
+        return {L"win:explorer", L"Windows Explorer"};
+    }
+    if (file == L"dwm.exe") {
+        return {L"win:dwm", L"Desktop Window Manager"};
+    }
+    if (Contains(root.key, L"\\windows defender") ||
+        Contains(file, L"defender") ||
+        PanelNameIsOneOf(file, {L"msmpeng.exe", L"smartscreen.exe",
+                                L"securityhealthservice.exe"})) {
+        return {L"win:defender", L"Microsoft Defender"};
+    }
+    if (file.starts_with(L"search")) {
+        return {L"win:search", L"Windows Search"};
+    }
+    if (root.updatesWindows ||
+        PanelNameIsOneOf(file, {L"tiworker.exe", L"trustedinstaller.exe",
+                                L"mousocoreworker.exe", L"usoclient.exe",
+                                L"wuaucltcore.exe"})) {
+        return {L"win:update", L"Windows Update"};
+    }
+    return {L"win:system", L"Windows"};
+}
+
+// Neither the name nor the icon may depend on values that change every second.
+void NamePanelGroup(PanelGroup& group) {
+    const PanelProcess& root = *group.root;
+    group.icon = root.path;
+    if (group.owner != PanelOwner::Program) {
+        return;
+    }
+    const PanelProcess* best = nullptr;
+    auto rank = [&root](const PanelProcess& process) {
+        return std::tuple(!process.folder.empty(), process.showedWindow,
+                          !process.console,
+                          process.key == root.key, -process.created);
+    };
+    std::wstring appName, common;
+    std::vector<std::wstring> names;
+    for (const PanelProcess* member : group.members) {
+        if (appName.empty() && member->package == root.package) {
+            appName = member->appName;
+        }
+        if (member->package != root.package ||
+            (root.package.empty() && member->folder != root.folder) ||
+            member->shell || member->embedded || member->windowsPart) {
+            continue;
+        }
+        if (!best || rank(*member) > rank(*best)) {
+            best = member;
+        }
+        if (std::find(names.begin(), names.end(), member->name) ==
+            names.end()) {
+            names.push_back(member->name);
+        }
+    }
+    if (best) {
+        group.icon = best->path;
+    }
+    if (!root.package.empty()) {
+        // "Vendor.AppName_hash", as long as no process has the name from Start.
+        std::wstring id = root.package.substr(0, root.package.find(L'_'));
+        group.name =
+            appName.empty() ? id.substr(id.rfind(L'.') + 1) : appName;
+        return;
+    }
+    if (!best) {
+        return;
+    }
+    // One name for several programs of one product: the words they share.
+    common = names[0].substr(0, names[0].find(L':'));
+    for (const std::wstring& name : names) {
+        size_t length = 0;
+        while (length < common.size() && length < name.size() &&
+               common[length] == name[length]) {
+            length++;
+        }
+        bool wordEnds = (length == common.size() || common[length] == L' ') &&
+                        (length == name.size() || name[length] == L' ' ||
+                         name[length] == L':');
+        if (!wordEnds) {
+            size_t space = length ? common.rfind(L' ', length - 1)
+                                  : std::wstring::npos;
+            length = space == std::wstring::npos ? 0 : space;
+        }
+        common.resize(length);
+    }
+    common = CleanPanelName(std::move(common));
+    if (std::find(names.begin(), names.end(), common) != names.end()) {
+        group.name = common;
+    } else if (best->showedWindow) {
+        group.name = best->name;
+    } else if (Contains(common, L" ")) {
+        group.name = common;
+    }
+}
+
+std::vector<PanelGroup> GroupPanelProcesses(const PanelTable& table) {
+    std::map<std::wstring, PanelGroup> groups;
+    for (const auto& process : table.processes) {
+        DecidePanelOwner(*process);
+        const PanelProcess* root =
+            process->root ? process->root.get() : process.get();
+        auto [key, name] = PanelRow(*root, process->owner);
+        auto [it, added] = groups.try_emplace(key);
+        PanelGroup& group = it->second;
+        if (added) {
+            group.key = std::move(key);
+            group.name = std::move(name);
+            group.owner = process->owner;
+            group.root = root;
+        }
+        group.app |= process->showedWindow;
+        group.members.push_back(process.get());
+    }
+
+    // Background parts and services join the running app from the same folder.
+    // Without such an app they join each other if the company is the same.
+    for (auto it = groups.begin(); it != groups.end();) {
+        PanelGroup& group = it->second;
+        const std::wstring& folder = group.root->folder;
+        PanelGroup* target = nullptr;
+        if (group.owner == PanelOwner::Program && !group.app &&
+            !folder.empty()) {
+            for (auto& [key, other] : groups) {
+                if (other.owner == PanelOwner::Program &&
+                    other.root->folder == folder &&
+                    (other.app || (!target && key < group.key &&
+                                   !group.root->vendor.empty() &&
+                                   other.root->vendor == group.root->vendor))) {
+                    target = &other;
+                    if (other.app) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (!target) {
+            ++it;
+            continue;
+        }
+        target->members.insert(target->members.end(), group.members.begin(),
+                               group.members.end());
+        it = groups.erase(it);
+    }
+
+    std::vector<PanelGroup> result;
+    for (auto& [key, group] : groups) {
+        NamePanelGroup(group);
+        result.push_back(std::move(group));
+    }
+    return result;
+}
+
+// ---- Loads. Also without system calls.
+
+struct PanelGpuUse {
+    uint32_t pid = 0;
+    uint32_t engine = 0;
+    double percent = 0;
+};
+
+struct PanelGpuSample {
+    std::vector<PanelGpuUse> engines;
+    // Empty when Windows has not reported it.
+    std::optional<std::unordered_map<uint32_t, double>> memoryMb;
+};
+
+struct PanelLoad {
+    double cpu = 0, gpu = 0, diskWork = 0, transferred = 0;
+    std::map<std::wstring, double> parts;  // CPU by name.
+};
+
+struct PanelTick {  // The loads of one refresh.
+    double cpu = 0, interrupts = 0;
+    double unreadable = 0;  // Transferred by programs whose disk work is hidden.
+    std::unordered_map<std::wstring, PanelLoad> apps;
+};
+
+// Returns the rows without their loads and puts those into the tick.
+std::vector<PanelApp> BuildPanelApps(const PanelTable& table,
+                                     const PanelGpuSample& gpu,
+                                     PanelTick& tick) {
+    std::vector<PanelApp> apps;
+    auto groups = GroupPanelProcesses(table);
+    std::unordered_map<uint32_t, PanelLoad*> loadByPid;
+    for (const PanelGroup& group : groups) {
+        PanelApp app;
+        app.key = group.key;
+        app.name = group.name;
+        app.iconSource = group.icon;
+        app.isWindows = group.owner == PanelOwner::Windows;
+        PanelLoad& load = tick.apps[group.key];
+        std::map<std::wstring, PanelAppPart> parts;
+        double vram = 0;
+        for (const PanelProcess* member : group.members) {
+            const std::wstring& name =
+                member->service.empty() ? member->name : member->service;
+            load.cpu += member->cpu;
+            load.parts[name] += member->cpu;
+            load.diskWork += member->diskWorkNow;
+            load.transferred += static_cast<double>(member->transferredNow);
+            if (!member->diskWork) {
+                tick.unreadable += static_cast<double>(member->transferredNow);
+            }
+            if (member->finished) {
+                continue;
+            }
+            loadByPid[member->pid] = &load;
+            app.processes++;
+            app.memoryMb += member->memoryMb;
+            PanelAppPart& part = parts[name];
+            part.processes++;
+            part.memoryMb += member->memoryMb;
+            if (gpu.memoryMb) {
+                auto it = gpu.memoryMb->find(member->pid);
+                vram += it == gpu.memoryMb->end() ? 0 : it->second;
+            }
+        }
+        if (!app.processes) {
+            continue;
+        }
+        // Windows counts the surfaces of every program for this one too.
+        if (gpu.memoryMb && group.key != L"win:dwm") {
+            app.vramMb = vram;
+        }
+        app.programs = static_cast<uint32_t>(parts.size());
+        for (auto& [name, part] : parts) {
+            part.name = name;
+            app.parts.push_back(std::move(part));
+        }
+        apps.push_back(std::move(app));
+    }
+
+    // Like Task Manager: the busiest engine, each summed over the processes.
+    std::map<std::pair<PanelLoad*, uint32_t>, double> engines;
+    for (const PanelGpuUse& use : gpu.engines) {
+        if (auto it = loadByPid.find(use.pid); it != loadByPid.end()) {
+            double& percent = engines[{it->second, use.engine}];
+            percent += use.percent;
+            it->second->gpu =
+                std::max(it->second->gpu, std::min(percent, 100.0));
+        }
+    }
+    return apps;
+}
+
+// Fills the loads with the mean of the ticks. What belongs to no row is the
+// work of programs that have finished.
+void AveragePanelLoads(PanelData& data, const std::deque<PanelTick>& ticks) {
+    double share = ticks.empty() ? 0.0 : 1.0 / static_cast<double>(ticks.size());
+    double inApps = 0;
+    for (const PanelTick& tick : ticks) {
+        data.cpu += tick.cpu * share;
+        data.interruptsCpu += tick.interrupts * share;
+    }
+    for (PanelApp& app : data.apps) {
+        std::map<std::wstring, double> parts;
+        for (const PanelTick& tick : ticks) {
+            auto it = tick.apps.find(app.key);
+            if (it == tick.apps.end()) {
+                continue;
+            }
+            app.cpu += it->second.cpu * share;
+            app.gpu += it->second.gpu * share;
+            for (const auto& [name, cpu] : it->second.parts) {
+                parts[name] += cpu * share;
+            }
+        }
+        inApps += app.cpu;
+        for (PanelAppPart& part : app.parts) {
+            part.cpu = parts[part.name];
+            parts.erase(part.name);
+        }
+        for (const auto& [name, cpu] : parts) {
+            if (cpu > 0) {
+                app.parts.push_back({name, 0, cpu, 0});
+            }
+        }
+        std::sort(app.parts.begin(), app.parts.end(),
+                  [](const PanelAppPart& a, const PanelAppPart& b) {
+                      return std::tuple(-a.cpu, -a.memoryMb, a.name) <
+                             std::tuple(-b.cpu, -b.memoryMb, b.name);
+                  });
+    }
+    data.finishedCpu = std::max(0.0, data.cpu - data.interruptsCpu - inApps);
+    // The two sources are read a moment apart, so the apps can be ahead.
+    data.cpu = inApps + data.finishedCpu + data.interruptsCpu;
+    std::sort(data.apps.begin(), data.apps.end(),
+              [](const PanelApp& a, const PanelApp& b) {
+                  return std::tuple(-a.cpu, -a.memoryMb, a.key) <
+                         std::tuple(-b.cpu, -b.memoryMb, b.key);
+              });
+}
+
+// Windows shows real disk speed of a program only to an administrator. Its
+// "disk energy" is good for the order alone, and only when one app is far ahead
+// and has moved more data than all the programs that cannot be read.
+std::wstring PickPanelDiskLeader(const PanelData& data,
+                                 const std::deque<PanelTick>& ticks) {
+    double all = 0, most = 0, transferred = 0, unreadable = 0;
+    std::wstring leader;
+    for (const PanelTick& tick : ticks) {
+        unreadable += tick.unreadable;
+    }
+    for (const PanelApp& app : data.apps) {
+        double work = 0, moved = 0;
+        for (const PanelTick& tick : ticks) {
+            if (auto it = tick.apps.find(app.key); it != tick.apps.end()) {
+                work += it->second.diskWork;
+                moved += it->second.transferred;
+            }
+        }
+        all += work;
+        if (work > most) {
+            most = work;
+            transferred = moved;
+            leader = app.name;
+        }
+    }
+    return most > all * 2 / 3 && transferred > unreadable ? leader : L"";
+}
+
+// "AMD Ryzen 5 3600" out of "AMD Ryzen 5 3600 6-Core Processor".
+std::wstring PanelProcessorName(std::wstring name) {
+    name = CleanPanelName(std::move(name));
+    name.resize(std::min({name.find(L" @"), name.find(L" CPU"), name.size()}));
+    if (size_t cores = name.find(L"-Core Processor");
+        cores != std::wstring::npos) {
+        name.resize(std::min(name.rfind(L' ', cores), cores));
+    }
+    return CleanPanelName(std::move(name));
+}
+
+// ---- What the metrics worker contributes.
+
+struct PanelSources {
+    std::deque<PanelTotals> history;
+    // The rest is kept only while a panel is open.
+    PanelGpuSample gpu;
+    std::vector<PanelDisk> disks;
+    std::wstring gpuName;
+    std::optional<double> gpuFanRpm;
+    double cpuPerformance = 0;  // Percent of the nominal frequency.
+};
+
+std::mutex g_panelMutex;  // Guards the next two; never held during a wait.
+PanelSources g_panelSources;
+std::shared_ptr<const PanelData> g_panelData;
+
+struct PanelDrive {
+    DWORD number = 0;
+    PanelDisk disk;
+    bool measured = false;  // disk has an activity.
+    DISK_PERFORMANCE counters{};
+};
+
+// A driver that does not answer can keep a request for as long as it likes, so
+// each round of questions gets a thread that nobody has to wait for. The thread
+// holds a reference to this module and owns everything it uses.
+struct PanelDriveProbe {
+    bool everything = false;  // Otherwise only the system drive.
+    HMODULE module = nullptr;
+    std::vector<PanelDrive> drives;
+};
+
+struct PanelDriveReader {  // Metrics thread only.
+    winrt::handle thread;
+    std::shared_ptr<PanelDriveProbe> probe;
+    SampleTime nextProbe{};
+    SampleTime answeredAt{};
+    bool everything = false;  // What was asked for last.
+    std::vector<PanelDrive> drives;
+};
+[[clang::no_destroy]] PanelDriveReader g_panelDrives;
+
+constexpr auto kPanelDriveInterval = std::chrono::seconds(10);
+constexpr auto kPanelDriveLifetime = std::chrono::seconds(30);
+
+// No access rights: enough for these questions and possible without an
+// administrator. The handle never outlives one round, so that a drive can
+// always be removed safely.
+winrt::file_handle OpenPanelDevice(const std::wstring& name) {
+    return winrt::file_handle(CreateFileW(name.c_str(), 0,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          nullptr, OPEN_EXISTING, 0, nullptr));
+}
+
+bool AskPanelDevice(HANDLE device, DWORD code, void* input, DWORD inputSize,
+                    void* output, DWORD outputSize) {
+    DWORD returned = 0;
+    return DeviceIoControl(device, code, input, inputSize, output, outputSize,
+                           &returned, nullptr) != FALSE;
+}
+
+std::optional<DISK_PERFORMANCE> ReadPanelDriveCounters(HANDLE device) {
+    DISK_PERFORMANCE counters{};
+    return AskPanelDevice(device, IOCTL_DISK_PERFORMANCE, nullptr, 0, &counters,
+                          sizeof(counters))
+               ? std::optional(counters)
+               : std::nullopt;
+}
+
+// NVMe health information. Other drives give theirs only to an administrator.
+std::optional<double> ReadPanelDriveTemperature(HANDLE device) {
+    struct {
+        STORAGE_PROPERTY_ID property = StorageDeviceProtocolSpecificProperty;
+        STORAGE_QUERY_TYPE type = PropertyStandardQuery;
+        STORAGE_PROTOCOL_SPECIFIC_DATA protocol{};
+        BYTE log[512]{};
+    } query;
+    query.protocol.ProtocolType = ProtocolTypeNvme;
+    query.protocol.DataType = NVMeDataTypeLogPage;
+    query.protocol.ProtocolDataRequestValue = 2;
+    query.protocol.ProtocolDataOffset = sizeof(query.protocol);
+    query.protocol.ProtocolDataLength = sizeof(query.log);
+    if (!AskPanelDevice(device, IOCTL_STORAGE_QUERY_PROPERTY, &query,
+                        sizeof(query), &query, sizeof(query))) {
+        return std::nullopt;
+    }
+    int celsius = (query.log[1] | query.log[2] << 8) - 273;
+    return celsius > -40 && celsius < 150 ? std::optional<double>(celsius)
+                                          : std::nullopt;
+}
+
+void ReadPanelDrive(PanelDrive& drive) {
+    auto device = OpenPanelDevice(L"\\\\.\\PhysicalDrive" +
+                                  std::to_wstring(drive.number));
+    if (!device) {
+        return;
+    }
+    if (auto counters = ReadPanelDriveCounters(device.get())) {
+        drive.counters = *counters;
+    }
+    STORAGE_PROPERTY_QUERY query{};
+    query.PropertyId = StorageDeviceProperty;
+    alignas(STORAGE_DEVICE_DESCRIPTOR) char buffer[1024]{};
+    if (AskPanelDevice(device.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query,
+                       sizeof(query), buffer, sizeof(buffer) - 1)) {
+        auto* descriptor =
+            reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buffer);
+        DWORD model = descriptor->ProductIdOffset;
+        if (model && model < sizeof(buffer)) {
+            drive.disk.model = CleanPanelName(
+                FixedAnsiToWide(buffer + model, sizeof(buffer) - model));
+        }
+        if (descriptor->BusType == BusTypeNvme) {
+            drive.disk.temp = ReadPanelDriveTemperature(device.get());
+        }
+    }
+    query.PropertyId = StorageDeviceSeekPenaltyProperty;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR penalty{};
+    drive.disk.ssd =
+        AskPanelDevice(device.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query,
+                       sizeof(query), &penalty, sizeof(penalty)) &&
+        !penalty.IncursSeekPenalty;
+}
+
+std::vector<PanelDrive> ReadPanelDrives(bool everything) {
+    wchar_t windows[MAX_PATH]{};
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    std::vector<PanelDrive> drives;
+    DWORD letters = GetLogicalDrives();
+    for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
+        bool system = letter == std::towupper(windows[0]);
+        std::wstring volume{letter, L':'};
+        if (!(letters >> (letter - L'A') & 1) ||
+            (!system && (!everything || GetDriveTypeW((volume + L"\\").c_str()) !=
+                                            DRIVE_FIXED))) {
+            continue;
+        }
+        // A volume on several drives counts for the first of them.
+        VOLUME_DISK_EXTENTS extents{};
+        auto device = OpenPanelDevice(L"\\\\.\\" + volume);
+        if (!device ||
+            (!AskPanelDevice(device.get(), IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                             nullptr, 0, &extents, sizeof(extents)) &&
+             GetLastError() != ERROR_MORE_DATA) ||
+            !extents.NumberOfDiskExtents) {
+            continue;
+        }
+        DWORD number = extents.Extents[0].DiskNumber;
+        auto drive = std::find_if(
+            drives.begin(), drives.end(),
+            [number](const PanelDrive& item) { return item.number == number; });
+        if (drive == drives.end()) {
+            drive = drives.emplace(drives.end());
+            drive->number = number;
+        }
+        PanelDisk& disk = drive->disk;
+        disk.volumes += (disk.volumes.empty() ? L"" : L", ") + volume;
+        disk.system |= system;
+        ULARGE_INTEGER total{}, free{};
+        if (everything && GetDiskFreeSpaceExW((volume + L"\\").c_str(), nullptr,
+                                              &total, &free)) {
+            disk.totalGb += static_cast<double>(total.QuadPart) / kGiB;
+            disk.freeGb += static_cast<double>(free.QuadPart) / kGiB;
+        }
+    }
+    for (PanelDrive& drive : drives) {
+        ReadPanelDrive(drive);
+    }
+    return drives;
+}
+
+DWORD WINAPI PanelDriveProbeProc(void* parameter) {
+    auto* argument = static_cast<std::shared_ptr<PanelDriveProbe>*>(parameter);
+    HMODULE module = (*argument)->module;
+    try {
+        (*argument)->drives = ReadPanelDrives((*argument)->everything);
+    } catch (...) {
+        (*argument)->drives.clear();
+    }
+    delete argument;
+    FreeLibraryAndExitThread(module, 0);
+}
+
+void StartPanelDriveProbe(bool everything) {
+    auto probe = std::make_shared<PanelDriveProbe>();
+    probe->everything = everything;
+    auto argument = std::make_unique<std::shared_ptr<PanelDriveProbe>>(probe);
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<PCWSTR>(&PanelDriveProbeProc), &probe->module)) {
+        return;
+    }
+    g_panelDrives.thread.attach(CreateThread(
+        nullptr, 0, PanelDriveProbeProc, argument.get(), 0, nullptr));
+    if (g_panelDrives.thread) {
+        argument.release();
+        g_panelDrives.probe = std::move(probe);
+    } else {
+        FreeLibrary(probe->module);
+    }
+}
+
+void MeasurePanelDrive(PanelDrive& drive, const DISK_PERFORMANCE& now) {
+    const DISK_PERFORMANCE& before = drive.counters;
+    // 100 ns units.
+    double elapsed =
+        static_cast<double>(now.QueryTime.QuadPart - before.QueryTime.QuadPart);
+    bool known = before.QueryTime.QuadPart != 0;
+    if (known && elapsed >= 2e6) {
+        auto megabytes = [elapsed](LARGE_INTEGER to, LARGE_INTEGER from) {
+            return std::max(0.0, static_cast<double>(to.QuadPart - from.QuadPart)) /
+                   (1024.0 * 1024.0) / (elapsed / 1e7);
+        };
+        double idle =
+            static_cast<double>(now.IdleTime.QuadPart - before.IdleTime.QuadPart);
+        drive.disk.active = std::clamp(100.0 * (1.0 - idle / elapsed), 0.0, 100.0);
+        drive.disk.readMb = megabytes(now.BytesRead, before.BytesRead);
+        drive.disk.writeMb = megabytes(now.BytesWritten, before.BytesWritten);
+        drive.measured = true;
+    }
+    if (!known || elapsed >= 2e6 || elapsed < 0) {
+        drive.counters = now;
+    }
+}
+
+void UpdatePanelDrives(SampleTime now) {
+    PanelDriveReader& reader = g_panelDrives;
+    bool everything = g_panelOpen;
+    if (reader.thread &&
+        WaitForSingleObject(reader.thread.get(), 0) == WAIT_OBJECT_0) {
+        reader.thread.close();
+        auto probe = std::move(reader.probe);
+        for (PanelDrive& drive : probe->drives) {
+            for (const PanelDrive& known : reader.drives) {
+                if (known.number == drive.number && known.measured) {
+                    // Keep measuring from the previous sample.
+                    drive.counters = known.counters;
+                    drive.disk.active = known.disk.active;
+                    drive.disk.readMb = known.disk.readMb;
+                    drive.disk.writeMb = known.disk.writeMb;
+                    drive.measured = true;
+                }
+            }
+        }
+        if (!probe->drives.empty()) {
+            reader.drives = std::move(probe->drives);
+            reader.answeredAt = now;
+        }
+    }
+    if (everything != reader.everything) {
+        reader.everything = everything;
+        if (everything) {
+            reader.nextProbe = now;
+        } else {
+            std::erase_if(reader.drives, [](const PanelDrive& drive) {
+                return !drive.disk.system;
+            });
+        }
+    }
+    bool stuck = reader.thread && now >= reader.nextProbe + kPanelDriveInterval;
+    if (!reader.thread && now >= reader.nextProbe) {
+        reader.nextProbe = now + kPanelDriveInterval;
+        StartPanelDriveProbe(everything);
+    }
+    if (stuck) {
+        // Some driver has not answered for 20 seconds. Leave them all alone.
+        reader.drives.clear();
+    }
+    for (PanelDrive& drive : reader.drives) {
+        // Answered by Windows itself, without the drive.
+        auto device = OpenPanelDevice(L"\\\\.\\PhysicalDrive" +
+                                      std::to_wstring(drive.number));
+        auto counters = device ? ReadPanelDriveCounters(device.get())
+                               : std::nullopt;
+        if (counters) {
+            MeasurePanelDrive(drive, *counters);
+        }
+        if (now - reader.answeredAt > kPanelDriveLifetime) {
+            drive.disk.temp.reset();
+        }
+    }
+}
+
+// From the counters that the metrics sample has just collected.
+PanelGpuSample ReadPanelGpu(const GpuAdapterInfo& adapter, bool sharedMemory) {
+    PanelGpuSample sample;
+    auto forEach = [](PDH_HCOUNTER counter, auto use) {
+        std::vector<uint8_t> buffer;
+        DWORD count = 0;
+        if (ReadPdhArray(counter, buffer, count) != ERROR_SUCCESS) {
+            return false;
+        }
+        auto* items =
+            reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+        for (DWORD i = 0; i < count; i++) {
+            const auto& value = items[i].FmtValue;
+            std::wstring_view name = items[i].szName ? items[i].szName : L"";
+            size_t luid = name.find(L"_luid_");
+            // Most of the values are zero.
+            if ((value.CStatus == PDH_CSTATUS_VALID_DATA ||
+                 value.CStatus == PDH_CSTATUS_NEW_DATA) &&
+                std::isfinite(value.doubleValue) && value.doubleValue > 0 &&
+                name.starts_with(L"pid_") && luid != name.npos) {
+                use(static_cast<uint32_t>(
+                        wcstoul(name.data() + 4, nullptr, 10)),
+                    name.substr(luid + 1), value.doubleValue);
+            }
+        }
+        return true;
+    };
+
+    std::vector<std::wstring> engineNames;
+    std::optional<GpuAdapterInfo> selected = adapter;
+    forEach(g_gpuCounter, [&](uint32_t pid, std::wstring_view engine,
+                              double percent) {
+        auto known = std::find(engineNames.begin(), engineNames.end(), engine);
+        uint32_t index = static_cast<uint32_t>(known - engineNames.begin());
+        if (known == engineNames.end()) {
+            engineNames.emplace_back(engine);
+        }
+        if (MatchesGpuAdapter(engineNames[index], selected)) {
+            sample.engines.push_back({pid, index, percent});
+        }
+    });
+
+    static bool counterIsShared = false;
+    if (g_processVramCounter && counterIsShared != sharedMemory) {
+        PdhRemoveCounter(g_processVramCounter);
+        g_processVramCounter = nullptr;
+    }
+    if (!g_processVramCounter) {
+        static SampleTime nextAttempt{};
+        auto now = SampleTime::clock::now();
+        if (g_pdhQuery && now >= nextAttempt) {
+            // The first value comes with the next sample.
+            nextAttempt = now + std::chrono::seconds(1);
+            counterIsShared = sharedMemory;
+            if (!AddPdhCounter(g_pdhQuery, g_processVramCounter,
+                               sharedMemory
+                                   ? L"\\GPU Process Memory(*)\\Shared Usage"
+                                   : L"\\GPU Process Memory(*)\\Dedicated Usage",
+                               L"GPU memory of processes")) {
+                nextAttempt = now + kPdhCounterRetryInterval;
+            }
+        }
+        return sample;
+    }
+    std::unordered_map<uint32_t, double> memory;
+    if (forEach(g_processVramCounter, [&](uint32_t pid, std::wstring_view name,
+                                          double bytes) {
+            if (MatchesGpuAdapter(std::wstring(name), selected)) {
+                memory[pid] += bytes / (1024.0 * 1024.0);
+            }
+        })) {
+        sample.memoryMb = std::move(memory);
+    }
+    return sample;
+}
+
+std::optional<double> ReadPanelCpuPerformance() {
+    PDH_FMT_COUNTERVALUE value{};
+    if (!g_cpuPerformanceCounter ||
+        PdhGetFormattedCounterValue(g_cpuPerformanceCounter,
+                                    PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, nullptr,
+                                    &value) != ERROR_SUCCESS ||
+        (value.CStatus != PDH_CSTATUS_VALID_DATA &&
+         value.CStatus != PDH_CSTATUS_NEW_DATA) ||
+        !std::isfinite(value.doubleValue) || value.doubleValue <= 0) {
+        return std::nullopt;
+    }
+    return value.doubleValue;
+}
+
+// Metrics thread only, right after a sample was collected.
+void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
+    bool open = g_panelOpen;
+    UpdatePanelDrives(snapshot.capturedAt);
+    PanelTotals totals;
+    totals.at = snapshot.capturedAt;
+    totals.cpuTemp = snapshot.cpuTemp;
+    totals.gpuTemp = snapshot.gpuTemp;
+    if (snapshot.cpuAvailable) {
+        totals.cpu = snapshot.cpu;
+    }
+    if (snapshot.ramAvailable) {
+        totals.ram = snapshot.ram;
+    }
+    if (snapshot.gpuAvailable) {
+        totals.gpu = snapshot.gpu;
+    }
+    PanelSources sources;
+    for (const PanelDrive& drive : g_panelDrives.drives) {
+        if (drive.disk.system) {
+            totals.diskTemp = drive.disk.temp;
+            if (drive.measured) {
+                totals.disk = drive.disk.active;
+            }
+        }
+        if (open) {
+            sources.disks.push_back(drive.disk);
+        }
+    }
+    if (open) {
+        if (auto adapter = GetGpuAdapterInfo(settings.gpuAdapter)) {
+            sources.gpuName = CleanPanelName(adapter->description);
+            sources.gpu =
+                ReadPanelGpu(*adapter, UseSharedGpuMemory(*adapter, settings));
+        }
+        if (!snapshot.gpuFanRpm) {
+            if (auto perfData = ReadGpuPerfData(settings)) {
+                snapshot.gpuFanRpm = perfData->FanRPM;
+            }
+        }
+        // A stopped fan and a card that doesn't report it look the same.
+        if (snapshot.gpuFanRpm) {
+            sources.gpuFanRpm = snapshot.gpuFanRpm;
+        }
+        sources.cpuPerformance = ReadPanelCpuPerformance().value_or(0);
+    } else if (g_processVramCounter) {
+        PdhRemoveCounter(g_processVramCounter);
+        g_processVramCounter = nullptr;
+    }
+
+    std::lock_guard lock(g_panelMutex);
+    sources.history = std::move(g_panelSources.history);
+    g_panelSources = std::move(sources);
+    auto& history = g_panelSources.history;
+    history.push_back(totals);
+    while (totals.at - history.front().at > kPanelHistory) {
+        history.pop_front();
+    }
+}
+
+void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
+    // Only this thread changes the history.
+    if (!settings.detailsPanel) {
+        if (!g_panelSources.history.empty()) {
+            ClosePanelSources();
+        }
+        return;
+    }
+    try {
+        CollectPanelSample(snapshot, settings);
+    } catch (...) {
+        // The widget still gets its sample; the panel shows a gap.
+    }
+}
+
+// Metrics thread only: a panel has just opened.
+void PreparePanelSources() {
+    if (CurrentSettings()->detailsPanel) {
+        UpdatePanelDrives(SampleTime::clock::now());
+    }
+}
+
+void ClosePanelSources() {
+    if (HANDLE thread = g_panelDrives.thread.get();
+        thread && WaitForSingleObject(thread, 200) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(thread);
+        if (WaitForSingleObject(thread, 400) == WAIT_TIMEOUT) {
+            Wh_Log(L"A drive does not answer; its request ends on its own");
+        }
+    }
+    g_panelDrives = {};
+    if (g_processVramCounter) {
+        PdhRemoveCounter(g_processVramCounter);
+        g_processVramCounter = nullptr;
+    }
+    std::lock_guard lock(g_panelMutex);
+    g_panelSources = {};
+}
+
+// ---- The thread behind an open panel.
+
+// Undocumented, and used only to guess which app works with the disk most. The
+// structure must have the size that is known from Windows 11, and the numbers
+// of this process must make sense.
+struct PanelEnergyValues {
+    uint64_t cycles[8];
+    uint64_t diskEnergy;
+    uint64_t rest[45];
+};
+static_assert(sizeof(PanelEnergyValues) == 432);
+
+struct PanelProcessorTimes {
+    double total = 0, idle = 0, interrupts = 0;
+};
+
+class PanelSampler {
+  public:
+    PanelSampler();
+    PanelData Describe() const;
+    // Null when a stop was requested or Windows refused the process list.
+    std::optional<PanelData> Refresh(SampleTime at);
+
+  private:
+    struct FileFacts {
+        std::wstring description, product, company;
+        bool console = false;
+    };
+    struct Service {
+        std::wstring name;
+        bool updatesWindows = false;
+    };
+
+    const SYSTEM_PROCESS_INFORMATION* ReadProcessList();
+    std::optional<PanelProcessorTimes> ReadProcessorTimes();
+    std::optional<uint64_t> ReadDiskWork(HANDLE process) const;
+    void ReadFolders();
+    void ReadServices();
+    std::wstring DosPath(std::wstring path);
+    std::wstring ReadImagePath(uint32_t pid);
+    const FileFacts& ReadFileFacts(const std::wstring& path);
+    std::wstring ReadAppName(HANDLE process);
+    bool IsHeadlessBrowser(const PanelProcess& process);
+    std::shared_ptr<PanelProcess> DescribeProcess(
+        const SYSTEM_PROCESS_INFORMATION& row);
+    uint32_t ReadConsoleHost(HANDLE process) const;
+    bool UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows);
+    void MeasureDiskWork(bool busy);
+    void MarkWindows();
+
+    // The classes are numbers because the headers don't know all of them.
+    NTSTATUS(NTAPI* querySystem_)(ULONG, void*, ULONG, ULONG*) = nullptr;
+    NTSTATUS(NTAPI* queryProcess_)(HANDLE, ULONG, void*, ULONG, ULONG*) =
+        nullptr;
+    bool diskWorkKnown_ = false;
+    std::wstring cpuName_;
+    double cpuGhz_ = 0;
+    PanelFolders folders_;
+    std::vector<std::pair<std::wstring, std::wstring>> drives_;
+    std::vector<uint8_t> buffer_;
+    std::unordered_map<std::wstring, FileFacts> files_;
+    std::unordered_map<std::wstring, std::wstring> appNames_;
+    std::unordered_map<uint32_t, Service> services_;
+    PanelTable table_;
+    std::optional<PanelProcessorTimes> processors_;
+    std::deque<PanelTick> ticks_;
+    std::unordered_map<std::wstring, std::vector<std::pair<SampleTime, float>>>
+        histories_;
+};
+
+std::mutex g_panelSamplerMutex;
+std::atomic<bool> g_stopPanelSampler{false};
+HANDLE g_panelSamplerStopEvent = nullptr;
+[[clang::no_destroy]] std::optional<std::thread> g_panelSampler;
+
+PanelSampler::PanelSampler() {
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        querySystem_ = reinterpret_cast<decltype(querySystem_)>(
+            GetProcAddress(ntdll, "NtQuerySystemInformation"));
+        queryProcess_ = reinterpret_cast<decltype(queryProcess_)>(
+            GetProcAddress(ntdll, "NtQueryInformationProcess"));
+    }
+    diskWorkKnown_ = ReadDiskWork(GetCurrentProcess()).has_value();
+    ReadFolders();
+
+    constexpr PCWSTR kProcessorKey =
+        L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+    wchar_t name[128]{};
+    DWORD size = sizeof(name);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kProcessorKey, L"ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS) {
+        cpuName_ = PanelProcessorName(name);
+    }
+    DWORD megahertz = 0;
+    size = sizeof(megahertz);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kProcessorKey, L"~MHz",
+                     RRF_RT_REG_DWORD, nullptr, &megahertz, &size) ==
+        ERROR_SUCCESS) {
+        cpuGhz_ = megahertz / 1000.0;
+    }
+}
+
+// Everything that is known without the process list.
+PanelData PanelSampler::Describe() const {
+    PanelData data;
+    data.at = SampleTime::clock::now();
+    data.cpuName = cpuName_;
+    std::lock_guard lock(g_panelMutex);
+    data.gpuName = g_panelSources.gpuName;
+    data.gpuFanRpm = g_panelSources.gpuFanRpm;
+    data.disks = g_panelSources.disks;
+    data.cpuGhz = cpuGhz_ * g_panelSources.cpuPerformance / 100.0;
+    return data;
+}
+
+const SYSTEM_PROCESS_INFORMATION* PanelSampler::ReadProcessList() {
+    constexpr NTSTATUS kLengthMismatch = static_cast<NTSTATUS>(0xC0000004);
+    for (int attempt = 0; querySystem_ && attempt < 5; attempt++) {
+        ULONG needed = 0;
+        NTSTATUS status = querySystem_(SystemProcessInformation, buffer_.data(),
+                                       static_cast<ULONG>(buffer_.size()),
+                                       &needed);
+        if (status >= 0) {
+            return reinterpret_cast<const SYSTEM_PROCESS_INFORMATION*>(
+                buffer_.data());
+        }
+        if (status != kLengthMismatch) {
+            break;
+        }
+        // Processes can start between the two calls.
+        buffer_.resize(needed + 256 * 1024);
+    }
+    return nullptr;
+}
+
+std::optional<PanelProcessorTimes> PanelSampler::ReadProcessorTimes() {
+    std::vector<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> processors(
+        GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    ULONG size = 0;
+    if (!querySystem_ || processors.empty() ||
+        querySystem_(SystemProcessorPerformanceInformation, processors.data(),
+                     static_cast<ULONG>(processors.size() *
+                                        sizeof(processors[0])),
+                     &size) < 0 ||
+        size < sizeof(processors[0])) {
+        return std::nullopt;
+    }
+    size_t count = std::min(processors.size(), size / sizeof(processors[0]));
+    PanelProcessorTimes times;
+    for (size_t i = 0; i < count; i++) {
+        const auto& item = processors[i];
+        times.total += static_cast<double>(item.KernelTime.QuadPart +
+                                           item.UserTime.QuadPart);
+        times.idle += static_cast<double>(item.IdleTime.QuadPart);
+        times.interrupts += static_cast<double>(item.Reserved1[0].QuadPart +
+                                                item.Reserved1[1].QuadPart);
+    }
+    // Only one group of processors is reported; the others are taken as equal.
+    double scale = static_cast<double>(processors.size()) / count;
+    return PanelProcessorTimes{times.total * scale, times.idle * scale,
+                               times.interrupts * scale};
+}
+
+std::optional<uint64_t> PanelSampler::ReadDiskWork(HANDLE process) const {
+    constexpr ULONG kProcessEnergyValues = 76;
+    PanelEnergyValues values{};
+    ULONG size = 0;
+    if (!queryProcess_ || !process ||
+        queryProcess_(process, kProcessEnergyValues, &values, sizeof(values),
+                      &size) < 0 ||
+        size != sizeof(values) ||
+        std::all_of(std::begin(values.cycles), std::end(values.cycles),
+                    [](uint64_t cycles) { return cycles == 0; })) {
+        return std::nullopt;
+    }
+    return values.diskEnergy;
+}
+
+void PanelSampler::ReadFolders() {
+    wchar_t buffer[MAX_PATH]{};
+    GetWindowsDirectoryW(buffer, MAX_PATH);
+    folders_.windows = ToLower(buffer) + L"\\";
+    auto add = [&](PCWSTR variable,
+                   std::initializer_list<std::wstring_view> below) {
+        DWORD length = GetEnvironmentVariableW(variable, buffer, MAX_PATH);
+        if (length && length < MAX_PATH) {
+            std::wstring root = ToLower(buffer) + L"\\";
+            for (std::wstring_view folder : below) {
+                folders_.roots.push_back(root + std::wstring(folder));
+            }
+        }
+    };
+    add(L"ProgramFiles", {L"", L"windowsapps\\"});
+    add(L"ProgramFiles(x86)", {L""});
+    add(L"ProgramData", {L""});
+    add(L"LOCALAPPDATA", {L"", L"programs\\", L"microsoft\\"});
+    add(L"APPDATA", {L""});
+    add(L"USERPROFILE", {L""});
+    std::sort(folders_.roots.begin(), folders_.roots.end(),
+              [](const std::wstring& a, const std::wstring& b) {
+                  return a.size() > b.size();
+              });
+}
+
+void PanelSampler::ReadServices() {
+    std::unique_ptr<std::remove_pointer_t<SC_HANDLE>,
+                    decltype(&CloseServiceHandle)>
+        manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE),
+                CloseServiceHandle);
+    if (!manager) {
+        return;
+    }
+    services_.clear();
+    std::vector<uint8_t> buffer(256 * 1024);
+    DWORD resume = 0;
+    for (int page = 0; page < 16; page++) {
+        DWORD needed = 0, count = 0;
+        BOOL complete = EnumServicesStatusExW(
+            manager.get(), SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE,
+            buffer.data(), static_cast<DWORD>(buffer.size()), &needed, &count,
+            &resume, nullptr);
+        if (!complete && GetLastError() != ERROR_MORE_DATA) {
+            return;
+        }
+        auto* items =
+            reinterpret_cast<const ENUM_SERVICE_STATUS_PROCESSW*>(buffer.data());
+        for (DWORD i = 0; i < count; i++) {
+            Service& service =
+                services_[items[i].ServiceStatusProcess.dwProcessId];
+            if (service.name.empty()) {
+                service.name = items[i].lpDisplayName;
+            } else if (!service.name.ends_with(L" +")) {
+                service.name += L" +";
+            }
+            service.updatesWindows |=
+                _wcsicmp(items[i].lpServiceName, L"wuauserv") == 0;
+        }
+        if (complete) {
+            return;
+        }
+    }
+}
+
+// Windows names an image by its device; programs know it by a letter. A path
+// that stays as it was is on a network or a drive without a letter.
+std::wstring PanelSampler::DosPath(std::wstring path) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        for (const auto& [device, letter] : drives_) {
+            if (path.size() > device.size() &&
+                _wcsnicmp(path.c_str(), device.c_str(), device.size()) == 0) {
+                return letter + path.substr(device.size());
+            }
+        }
+        if (attempt || !path.starts_with(L"\\Device\\HarddiskVolume")) {
+            break;
+        }
+        drives_.clear();
+        for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
+            wchar_t device[512]{};
+            const wchar_t name[] = {letter, L':', 0};
+            if (QueryDosDeviceW(name, device, std::size(device))) {
+                drives_.push_back({std::wstring(device) + L"\\",
+                                   std::wstring(name) + L"\\"});
+            }
+        }
+    }
+    return path;
+}
+
+// Works for processes that cannot be opened, unlike the documented functions.
+std::wstring PanelSampler::ReadImagePath(uint32_t pid) {
+    constexpr ULONG kProcessIdInformation = 88;
+    wchar_t buffer[1024];
+    struct {
+        HANDLE process;
+        UNICODE_STRING name;
+    } query{reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid)),
+            {0, sizeof(buffer), buffer}};
+    if (querySystem_(kProcessIdInformation, &query, sizeof(query), nullptr) < 0) {
+        return {};
+    }
+    return DosPath(
+        std::wstring(buffer, query.name.Length / sizeof(wchar_t)));
+}
+
+const PanelSampler::FileFacts& PanelSampler::ReadFileFacts(
+    const std::wstring& path) {
+    auto [entry, added] = files_.try_emplace(path);
+    FileFacts& facts = entry->second;
+    // A lost network share would hold up the panel for half a minute.
+    if (!added || path.size() < 3 || path[1] != L':') {
+        return facts;
+    }
+    constexpr DWORD kFlags = FILE_VER_GET_LOCALISED | FILE_VER_GET_NEUTRAL;
+    DWORD ignored = 0;
+    std::vector<uint8_t> version(
+        GetFileVersionInfoSizeExW(kFlags, path.c_str(), &ignored));
+    if (!version.empty() &&
+        GetFileVersionInfoExW(kFlags, path.c_str(), 0,
+                              static_cast<DWORD>(version.size()),
+                              version.data())) {
+        std::vector<std::pair<WORD, WORD>> languages;
+        void* value = nullptr;
+        UINT length = 0;
+        if (VerQueryValueW(version.data(), L"\\VarFileInfo\\Translation", &value,
+                           &length)) {
+            auto* words = static_cast<const WORD*>(value);
+            for (UINT i = 0; i + 1 < length / sizeof(WORD); i += 2) {
+                languages.push_back({words[i], words[i + 1]});
+            }
+        }
+        languages.insert(languages.end(),
+                         {{0x409, 1200}, {0x409, 1252}, {0, 1200}});
+        auto read = [&](PCWSTR key) -> std::wstring {
+            for (auto [language, codePage] : languages) {
+                wchar_t name[64];
+                swprintf(name, std::size(name),
+                         L"\\StringFileInfo\\%04x%04x\\%ls", language, codePage,
+                         key);
+                if (VerQueryValueW(version.data(), name, &value, &length) &&
+                    length > 1) {
+                    auto text = CleanPanelName(FixedWideToString(
+                        static_cast<const wchar_t*>(value), length));
+                    if (!text.empty()) {
+                        return text;
+                    }
+                }
+            }
+            return {};
+        };
+        facts.description = read(L"FileDescription");
+        facts.product = read(L"ProductName");
+        facts.company = read(L"CompanyName");
+    }
+
+    winrt::file_handle file(CreateFileW(
+        path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, 0, nullptr));
+    uint8_t header[4096];
+    DWORD read = 0;
+    if (file && ReadFile(file.get(), header, sizeof(header), &read, nullptr) &&
+        read >= sizeof(IMAGE_DOS_HEADER)) {
+        IMAGE_DOS_HEADER dos;
+        std::memcpy(&dos, header, sizeof(dos));
+        size_t offset = static_cast<size_t>(dos.e_lfanew) +
+                        offsetof(IMAGE_NT_HEADERS, OptionalHeader) +
+                        offsetof(IMAGE_OPTIONAL_HEADER, Subsystem);
+        WORD subsystem = 0;
+        if (dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew > 0 &&
+            offset + sizeof(subsystem) <= read) {
+            std::memcpy(&subsystem, header + offset, sizeof(subsystem));
+        }
+        facts.console = subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI;
+    }
+    return facts;
+}
+
+// The name of a packaged app as Start shows it.
+std::wstring PanelSampler::ReadAppName(HANDLE process) {
+    wchar_t id[256];
+    UINT32 length = std::size(id);
+    if (GetApplicationUserModelId(process, &length, id) != ERROR_SUCCESS) {
+        return {};
+    }
+    auto [entry, added] = appNames_.try_emplace(id);
+    if (added) {
+        try {
+            using namespace winrt::Windows::ApplicationModel;
+            // Not cached in the module, which can be unloaded.
+            entry->second =
+                winrt::get_activation_factory<AppInfo, IAppInfoStatics>()
+                    .GetFromAppUserModelId(id)
+                    .DisplayInfo()
+                    .DisplayName();
+        } catch (const winrt::hresult_error&) {
+            // The name of the package will do.
+        }
+    }
+    return entry->second;
+}
+
+// The command line is searched for one word and never kept.
+bool PanelSampler::IsHeadlessBrowser(const PanelProcess& process) {
+    constexpr ULONG kProcessCommandLine = 60;
+    if (!process.handle || !queryProcess_ ||
+        !PanelNameIsOneOf(process.file,
+                          {L"chrome.exe", L"msedge.exe", L"chromium.exe",
+                           L"brave.exe", L"firefox.exe", L"vivaldi.exe",
+                           L"opera.exe"})) {
+        return false;
+    }
+    std::vector<uint8_t> buffer(64 * 1024 + sizeof(UNICODE_STRING));
+    ULONG size = 0;
+    if (queryProcess_(process.handle.get(), kProcessCommandLine, buffer.data(),
+                      static_cast<ULONG>(buffer.size()), &size) < 0) {
+        return false;
+    }
+    auto* text = reinterpret_cast<const UNICODE_STRING*>(buffer.data());
+    bool headless =
+        std::wstring_view(text->Buffer, text->Length / sizeof(wchar_t))
+            .find(L"-headless") != std::wstring_view::npos;
+    SecureZeroMemory(buffer.data(), buffer.size());
+    return headless;
+}
+
+std::shared_ptr<PanelProcess> PanelSampler::DescribeProcess(
+    const SYSTEM_PROCESS_INFORMATION& row) {
+    auto process = std::make_shared<PanelProcess>();
+    process->pid = static_cast<uint32_t>(
+        reinterpret_cast<uintptr_t>(row.UniqueProcessId));
+    process->created = row.CreateTime.QuadPart;
+    process->name.assign(row.ImageName.Buffer ? row.ImageName.Buffer : L"",
+                         row.ImageName.Length / sizeof(wchar_t));
+    process->file = ToLower(process->name);
+    if (process->file.ends_with(L".exe")) {
+        process->name.resize(process->name.size() - 4);
+    }
+    process->path = ReadImagePath(process->pid);
+    // Kept open: what a program did between its last sample and its end can be
+    // read only through a handle.
+    process->handle.attach(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                       process->pid));
+    if (process->handle) {
+        wchar_t package[256];
+        UINT32 length = std::size(package);
+        if (GetPackageFamilyName(process->handle.get(), &length, package) ==
+            ERROR_SUCCESS) {
+            process->package = package;
+            process->appName = ReadAppName(process->handle.get());
+        }
+    }
+    const FileFacts& facts = ReadFileFacts(process->path);
+    process->description = facts.description;
+    process->product = facts.product;
+    process->company = facts.company;
+    process->console = facts.console;
+    process->headless = Contains(process->file, L"headless") ||
+                        IsHeadlessBrowser(*process);
+    if (auto it = services_.find(process->pid); it != services_.end()) {
+        process->updatesWindows = it->second.updatesWindows;
+        if (process->file == L"svchost.exe") {
+            process->service = it->second.name;
+        }
+    }
+    ClassifyPanelProcess(*process, folders_);
+    return process;
+}
+
+uint32_t PanelSampler::ReadConsoleHost(HANDLE process) const {
+    ULONG_PTR host = 0;
+    ULONG size = 0;
+    return process && queryProcess_ &&
+                   queryProcess_(process, ProcessConsoleHostProcess, &host,
+                                 sizeof(host), &size) >= 0
+               ? static_cast<uint32_t>(host & ~ULONG_PTR{3})
+               : 0;
+}
+
+// False when it was interrupted by a stop.
+bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
+    std::unordered_map<uint32_t, const SYSTEM_PROCESS_INFORMATION*> byPid;
+    std::vector<const SYSTEM_PROCESS_INFORMATION*> fresh;
+    auto pidOf = [](HANDLE id) {
+        return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(id));
+    };
+    bool servicesChanged = services_.empty();
+    for (auto* row = rows;;) {
+        uint32_t pid = pidOf(row->UniqueProcessId);
+        if (pid) {  // Not the idle time.
+            byPid[pid] = row;
+            auto known = table_.byPid.find(pid);
+            if (known == table_.byPid.end() ||
+                known->second->created != row->CreateTime.QuadPart) {
+                fresh.push_back(row);
+                auto starter =
+                    table_.byPid.find(pidOf(row->InheritedFromUniqueProcessId));
+                servicesChanged |= starter != table_.byPid.end() &&
+                                   starter->second->file == L"services.exe";
+            }
+        }
+        if (!row->NextEntryOffset) {
+            break;
+        }
+        row = reinterpret_cast<const SYSTEM_PROCESS_INFORMATION*>(
+            reinterpret_cast<const uint8_t*>(row) + row->NextEntryOffset);
+    }
+
+    // cpu holds 100 ns units until Refresh knows the length of the interval.
+    auto measure = [](PanelProcess& process, int64_t cpuTime,
+                      uint64_t transferred) {
+        process.cpu =
+            static_cast<double>(std::max<int64_t>(0, cpuTime - process.cpuTime));
+        process.transferredNow = transferred > process.transferred
+                                     ? transferred - process.transferred
+                                     : 0;
+        process.cpuTime = cpuTime;
+        process.transferred = transferred;
+    };
+    auto read = [&measure](PanelProcess& process,
+                           const SYSTEM_PROCESS_INFORMATION& row) {
+        measure(process, row.UserTime.QuadPart + row.KernelTime.QuadPart,
+                row.IoCounters.ReadTransferCount +
+                    row.IoCounters.WriteTransferCount);
+        // The first reserved field is the private working set. Compressed
+        // memory belongs to other programs.
+        process.memoryMb =
+            process.file == L"memory compression"
+                ? 0
+                : static_cast<double>(row.Reserved[0].QuadPart) / (1024 * 1024);
+    };
+    for (const auto& process : table_.processes) {
+        auto it = byPid.find(process->pid);
+        if (it != byPid.end() &&
+            it->second->CreateTime.QuadPart == process->created) {
+            read(*process, *it->second);
+            continue;
+        }
+        process->finished = true;
+        process->memoryMb = 0;
+        FILETIME created, exited, kernel, user;
+        int64_t cpuTime = process->cpuTime;
+        if (process->handle && GetProcessTimes(process->handle.get(), &created,
+                                               &exited, &kernel, &user)) {
+            cpuTime = static_cast<int64_t>(FileTimeValue(kernel) +
+                                           FileTimeValue(user));
+        }
+        measure(*process, cpuTime, process->transferred);
+    }
+
+    if (servicesChanged) {
+        ReadServices();
+    }
+    std::sort(fresh.begin(), fresh.end(), [](auto* a, auto* b) {
+        return a->CreateTime.QuadPart < b->CreateTime.QuadPart;
+    });
+    for (const auto* row : fresh) {
+        if (g_stopPanelSampler) {
+            return false;
+        }
+        auto process = DescribeProcess(*row);
+        read(*process, *row);
+        HANDLE handle = process->handle.get();
+        AddPanelProcess(table_, std::move(process),
+                        pidOf(row->InheritedFromUniqueProcessId),
+                        [&] { return ReadConsoleHost(handle); });
+    }
+    return true;
+}
+
+void PanelSampler::MeasureDiskWork(bool busy) {
+    for (const auto& process : table_.processes) {
+        auto before = process->diskWork;
+        process->diskWork = busy && diskWorkKnown_
+                                ? ReadDiskWork(process->handle.get())
+                                : std::nullopt;
+        process->diskWorkNow =
+            before && process->diskWork && *process->diskWork > *before
+                ? static_cast<double>(*process->diskWork - *before)
+                : 0;
+    }
+}
+
+void PanelSampler::MarkWindows() {
+    // Nothing in the callback can throw into Windows.
+    EnumWindows(
+        [](HWND window, LPARAM parameter) -> BOOL {
+            auto& byPid = reinterpret_cast<PanelTable*>(parameter)->byPid;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            auto it = byPid.find(pid);
+            if (it == byPid.end() || it->second->showedWindow) {
+                return TRUE;
+            }
+            DWORD cloaked = 0;
+            RECT rect{};
+            if (IsWindowVisible(window) && !GetWindow(window, GW_OWNER) &&
+                !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+                (IsIconic(window) ||
+                 (GetWindowRect(window, &rect) && rect.right - rect.left > 1 &&
+                  rect.bottom - rect.top > 1))) {
+                // A window on another virtual desktop is cloaked by the shell.
+                DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked,
+                                      sizeof(cloaked));
+                it->second->showedWindow =
+                    !cloaked || cloaked == DWM_CLOAKED_SHELL;
+            }
+            it->second->hadHiddenWindow = true;
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&table_));
+}
+
+std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
+    auto processors = ReadProcessorTimes();
+    auto* rows = ReadProcessList();
+    if (!processors || !rows || !UpdateTable(rows)) {
+        return std::nullopt;
+    }
+    MarkWindows();
+
+    PanelData data = Describe();
+    data.at = at;
+    MeasureDiskWork(std::any_of(
+        data.disks.begin(), data.disks.end(),
+        [](const PanelDisk& disk) { return disk.active >= 20; }));
+
+    double total = processors_ ? processors->total - processors_->total : 0;
+    double perUnit = total > 0 ? 100.0 / total : 0;
+    for (const auto& process : table_.processes) {
+        process->cpu *= perUnit;
+    }
+    PanelTick tick;
+    PanelGpuSample gpu;
+    {
+        std::lock_guard lock(g_panelMutex);
+        gpu = g_panelSources.gpu;
+    }
+    data.apps = BuildPanelApps(table_, gpu, tick);
+    if (total > 0) {
+        tick.cpu = std::clamp(
+            100.0 - (processors->idle - processors_->idle) * perUnit, 0.0, 100.0);
+        tick.interrupts =
+            std::max(0.0, processors->interrupts - processors_->interrupts) *
+            perUnit;
+        for (PanelApp& app : data.apps) {
+            histories_[app.key].push_back(
+                {at, static_cast<float>(tick.apps[app.key].cpu)});
+        }
+        ticks_.push_back(std::move(tick));
+        if (ticks_.size() > kPanelMeanTicks) {
+            ticks_.pop_front();
+        }
+        data.appsReady = true;
+    }
+    processors_ = processors;
+
+    std::erase_if(histories_, [at](auto& item) {
+        std::erase_if(item.second, [at](const auto& sample) {
+            return at - sample.first > kPanelHistory;
+        });
+        return item.second.empty();
+    });
+    double appMemory = 0;
+    for (PanelApp& app : data.apps) {
+        appMemory += app.memoryMb;
+        if (auto it = histories_.find(app.key); it != histories_.end()) {
+            app.cpuHistory = it->second;
+        }
+    }
+    AveragePanelLoads(data, ticks_);
+    data.diskLeader = PickPanelDiskLeader(data, ticks_);
+    MetricsSnapshot memory;
+    ReadMemory(memory);
+    data.systemMemoryMb = std::max(0.0, memory.ramUsedGb * 1024 - appMemory);
+    DropFinishedPanelProcesses(table_);
+    return data;
+}
+
+void PublishPanelData(PanelData data) {
+    auto published = std::make_shared<const PanelData>(std::move(data));
+    std::lock_guard lock(g_panelMutex);
+    g_panelData = std::move(published);
+}
+
+// Just after a metrics sample, so that both describe the same second.
+SampleTime NextPanelRefresh(SampleTime started,
+                            SampleTime now,
+                            std::chrono::seconds period) {
+    SampleTime beat = started;
+    {
+        std::lock_guard lock(g_panelMutex);
+        const auto& history = g_panelSources.history;
+        if (!history.empty() &&
+            now - history.back().at < std::chrono::seconds(3)) {
+            beat = history.back().at + std::chrono::milliseconds(40);
+        }
+    }
+    return AdvanceSampleDeadline(
+        beat, std::max(now, started + period - std::chrono::milliseconds(500)),
+        std::chrono::seconds(1));
+}
+
+void RunPanelSampler() {
+    struct Apartment {
+        bool ready = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        ~Apartment() {
+            if (ready) {
+                CoUninitialize();
+            }
+        }
+    } apartment;
+    auto sampler = std::make_unique<PanelSampler>();
+    PublishPanelData(sampler->Describe());
+    std::chrono::seconds period{1};
+    // The first refresh reads the names of all programs and doesn't count.
+    int slowRefreshes = -1;
+    while (!g_stopPanelSampler) {
+        auto started = SampleTime::clock::now();
+        if (auto data = sampler->Refresh(started)) {
+            PublishPanelData(std::move(*data));
+        }
+        auto now = SampleTime::clock::now();
+        bool slow = slowRefreshes >= 0 &&
+                    now - started > std::chrono::milliseconds(30);
+        slowRefreshes = slow ? slowRefreshes + 1 : 0;
+        if (slowRefreshes == 3) {
+            period = std::chrono::seconds(2);
+        }
+        auto wait = std::chrono::ceil<std::chrono::milliseconds>(
+            NextPanelRefresh(started, now, period) - now);
+        if (WaitForSingleObject(g_panelSamplerStopEvent,
+                                static_cast<DWORD>(wait.count())) ==
+            WAIT_FAILED) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
+}
+
+void PanelSamplerProc() {
+    while (!g_stopPanelSampler) {
+        try {
+            RunPanelSampler();
+        } catch (...) {
+            // Everything it had is gone; start again with an empty table.
+            Wh_Log(L"Reading the apps failed, for example for lack of memory");
+            WaitForSingleObject(g_panelSamplerStopEvent, 2000);
+        }
+    }
+}
+
+// Called when a panel opens. Doesn't wait for anything.
+bool StartPanelSampler() {
+    {
+        std::lock_guard lock(g_panelSamplerMutex);
+        if (g_unloading) {
+            return false;
+        }
+        if (g_panelSampler) {
+            return true;
+        }
+        g_panelSamplerStopEvent =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_panelSamplerStopEvent) {
+            Wh_Log(L"Creating the panel event failed: %u", GetLastError());
+            return false;
+        }
+        g_stopPanelSampler = false;
+        try {
+            g_panelSampler.emplace(PanelSamplerProc);
+        } catch (...) {
+            CloseHandle(g_panelSamplerStopEvent);
+            g_panelSamplerStopEvent = nullptr;
+            Wh_Log(L"Starting the panel thread failed");
+            return false;
+        }
+        g_panelOpen = true;
+    }
+    WakeMetricsWorker();
+    return true;
+}
+
+// Called when the panel closes and before the mod is unloaded.
+void StopPanelSampler() {
+    std::lock_guard lock(g_panelSamplerMutex);
+    g_panelOpen = false;
+    if (g_panelSampler) {
+        g_stopPanelSampler = true;
+        SetEvent(g_panelSamplerStopEvent);
+        // One step takes milliseconds, unless a file is on a drive that has to
+        // wake up first.
+        HANDLE thread = g_panelSampler->native_handle();
+        while (WaitForSingleObject(thread, 300) == WAIT_TIMEOUT) {
+            CancelSynchronousIo(thread);
+        }
+        g_panelSampler->join();
+        g_panelSampler.reset();
+        CloseHandle(g_panelSamplerStopEvent);
+        g_panelSamplerStopEvent = nullptr;
+    }
+    std::lock_guard dataLock(g_panelMutex);
+    g_panelData.reset();
+}
+
+std::shared_ptr<const PanelData> LatestPanelData() {
+    std::lock_guard lock(g_panelMutex);
+    return g_panelData;
+}
+
+std::vector<PanelTotals> PanelTotalsHistory() {
+    std::lock_guard lock(g_panelMutex);
+    const auto& history = g_panelSources.history;
+    return {history.begin(), history.end()};
+}
+
+// ===== End of the details panel's data. ====================================
 
 std::wstring FormatFixed(double value, int decimals) {
     // Fixed-point integer formatting is independent of Explorer's CRT locale.
@@ -12192,6 +14188,7 @@ void CloseMetricSources() {
     ClosePdhQuery();
     CloseCpuPdhQuery();
     g_nextCpuPdhCounterRetry = {};
+    ClosePanelSources();
     StopLhmWorker();
     InvalidateGpuAdapterCache();
     g_gpuTemperatureRetry = {};
@@ -12334,6 +14331,7 @@ void Wh_ModBeforeUninit() {
     g_unloading = true;
     CancelMoveEditor();
     StopPlacementRetryWorker();
+    StopPanelSampler();
     StopMetricsWorker();
 
     bool primaryRemoved = TearDownTaskbarUi();
