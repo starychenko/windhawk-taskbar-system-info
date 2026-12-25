@@ -273,9 +273,17 @@ CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-VRAM totals and RAM totals under 4 GiB keep one decimal place when they differ
-noticeably from a whole number, such as `15.7G` for a card that reports
-15.67 GiB. Larger RAM totals are rounded: 31.8 GiB of usable RAM shows as `32G`.
+Used memory has one decimal place. A total gets one only when it differs
+noticeably from a whole number. **Memory decimals** decides which totals do:
+
+| Memory decimals | 12.4 of 31.8 GiB RAM | 2.3 of 15.67 GiB VRAM |
+| --- | --- | --- |
+| **Exact VRAM total, rounded RAM total** (default) | `12.4/32G` | `2.3/15.7G` |
+| **Exact RAM and VRAM totals** | `12.4/31.8G` | `2.3/15.7G` |
+| **Whole numbers only** | `12/32G` | `2/16G` |
+
+Sizes under 4 GiB keep their decimals in every mode, because `0.4/0.5G` would
+otherwise read as `0/1G`.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -487,6 +495,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Critical memory usage** | RAM/VRAM critical level; default: 90%. |
 | **GPU adapter filter** | Partial Windows adapter name. Empty selects the GPU with the most dedicated VRAM. |
 | **GPU memory type** | Automatic, Dedicated VRAM or Shared GPU memory. |
+| **Memory decimals** | How RAM and VRAM sizes are rounded. By default VRAM totals are exact and RAM totals show the installed size. See Metrics and alerts. |
 | **Temperature source** | The provider modes listed above; default: Automatic. |
 | **LibreHardwareMonitor port** | Port of its web server, 1-65535; default: 8085. An invalid number means the default. |
 | **Windows thermal zone filter** | Partial zone name for the Windows CPU fallback. |

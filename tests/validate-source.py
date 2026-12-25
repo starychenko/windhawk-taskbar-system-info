@@ -182,7 +182,7 @@ def main() -> int:
             assert f"'{library}'" in script, f"{script_path.name} misses {library}"
 
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 36, f"Expected 36 settings, got {len(settings)}"
+    assert len(settings) == 37, f"Expected 37 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -259,6 +259,15 @@ def main() -> int:
         assert {
             str(next(iter(option))) for option in options if isinstance(option, dict)
         } == expected_temperature_sources
+
+    memory_decimals = next(item for item in settings if "memoryDecimals" in item)
+    assert memory_decimals["memoryDecimals"] == "vram"
+    for option_key in ("$options", "$options:uk-UA"):
+        options = memory_decimals[option_key]
+        assert isinstance(options, list)
+        assert [
+            str(next(iter(option))) for option in options if isinstance(option, dict)
+        ] == ["vram", "both", "none"]
 
     lhm_port = next(item for item in settings if "libreHardwareMonitorPort" in item)
     assert lhm_port["libreHardwareMonitorPort"] == 8085

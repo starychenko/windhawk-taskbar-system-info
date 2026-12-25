@@ -114,28 +114,58 @@ void HistoryAndScheduling() {
     Check(Near(WidgetHeightForTaskbar(0), 38), "unmeasured layout needs a sane fallback");
     Check(Near(WidgetHeightForTaskbar(std::numeric_limits<double>::quiet_NaN()), 38),
           "invalid layout measurement must not propagate");
+    using enum MemoryDecimals;
     for (bool vram : {false, true}) {
-        Check(FormatCapacity(0.4, 0.5, true, vram) == L"0.4/0.5G", "512 MiB capacity must not show zero");
-        Check(FormatCapacity(2.3, 24.0, true, vram) == L"2.3/24G", "whole total stays without decimals");
-        Check(FormatCapacity(1.0, 3.93, true, vram) == L"1.0/3.9G", "small totals keep the finer threshold");
-        Check(FormatCapacity(23.3, 63.9124, true, vram) == L"23.3/64G" &&
-                  FormatCapacity(2.3, 23.9427, true, vram) == L"2.3/24G",
-              "a small firmware reservation must still read as the installed size");
+        for (auto decimals : {Vram, Both, None}) {
+            // Below 4 GiB whole numbers would hide most of the value.
+            Check(FormatCapacity(0.4, 0.5, true, vram, decimals) == L"0.4/0.5G", "512 MiB capacity must not show zero");
+            Check(FormatCapacity(1.6, 2.0, true, vram, decimals) == L"1.6/2G", "small capacities keep the used decimal");
+            Check(FormatCapacity(1.0, 3.93, true, vram, decimals) == L"1.0/3.9G", "small totals keep the finer threshold");
+            Check(FormatCapacity(1.0, 4.0, false, vram, decimals) == L"--/--G", "an unavailable capacity has no number");
+        }
+        for (auto decimals : {Vram, Both}) {
+            Check(FormatCapacity(2.3, 24.0, true, vram, decimals) == L"2.3/24G", "whole total stays without decimals");
+            Check(FormatCapacity(23.3, 63.9124, true, vram, decimals) == L"23.3/64G" &&
+                      FormatCapacity(2.3, 23.9427, true, vram, decimals) == L"2.3/24G",
+                  "a small firmware reservation must still read as the installed size");
+        }
+        Check(FormatCapacity(15.1, 15.6719, true, vram, Both) == L"15.1/15.7G" &&
+                  FormatCapacity(12.0, 31.8, true, vram, Both) == L"12.0/31.8G" &&
+                  FormatCapacity(62.1, 95.75, true, vram, Both) == L"62.1/95.8G",
+              "both totals keep a noticeable fraction");
+        Check(FormatCapacity(15.1, 15.6719, true, vram, None) == L"15/16G" &&
+                  FormatCapacity(12.4, 31.8, true, vram, None) == L"12/32G" &&
+                  FormatCapacity(0.3, 24.0, true, vram, None) == L"0/24G" &&
+                  FormatCapacity(3.6, 4.0, true, vram, None) == L"4/4G",
+              "whole numbers apply to used and total");
     }
-    Check(FormatCapacity(15.1, 15.6719, true, true) == L"15.1/15.7G",
+    Check(FormatCapacity(15.1, 15.6719, true, true, Vram) == L"15.1/15.7G",
           "fractional VRAM total must not round up to a whole card");
-    Check(FormatCapacity(12.0, 31.8, true, false) == L"12.0/32G" &&
-              FormatCapacity(9.4, 15.67, true, false) == L"9.4/16G" &&
-              FormatCapacity(62.1, 95.75, true, false) == L"62.1/96G",
+    Check(FormatCapacity(12.0, 31.8, true, false, Vram) == L"12.0/32G" &&
+              FormatCapacity(9.4, 15.67, true, false, Vram) == L"9.4/16G" &&
+              FormatCapacity(62.1, 95.75, true, false, Vram) == L"62.1/96G",
           "usable RAM must still read as the installed size");
+    Check(ModSettings{}.memoryDecimals == Vram && ParseMemoryDecimals(L"vram") == Vram &&
+              ParseMemoryDecimals(L"both") == Both && ParseMemoryDecimals(L"none") == None &&
+              ParseMemoryDecimals(L"") == Vram && ParseMemoryDecimals(L"unknown") == Vram,
+          "an unknown decimals value means the default");
     {
         auto budgets = g_capacityBudgets; auto revision = g_capacityBudgetRevision;
         MetricsSnapshot snapshot; snapshot.ramAvailable = snapshot.vramAvailable = true;
         snapshot.ramUsedGb = 12; snapshot.ramTotalGb = 31.8;
         snapshot.vramUsedGb = 2; snapshot.vramTotalGb = 15.6719;
-        UpdateCapacityBudgets(snapshot);
-        Check(g_capacityBudgets[0] == L"31.8/32G", "RAM column is sized for the installed size, not the usable size");
-        Check(g_capacityBudgets[1] == L"15.7/15.7G", "VRAM column is sized for the fractional total");
+        // One sample, three settings: only the setting may resize the columns.
+        const std::tuple<MemoryDecimals, const wchar_t*, const wchar_t*> columns[] = {
+            {Vram, L"31.8/32G", L"15.7/15.7G"}, {Both, L"31.8/31.8G", L"15.7/15.7G"}, {None, L"32/32G", L"16/16G"}};
+        for (const auto& [decimals, ram, vram] : columns) {
+            Check(UpdateCapacityBudgets(snapshot, decimals), "a changed setting must request a new layout");
+            Check(g_capacityBudgets[0] == ram && g_capacityBudgets[1] == vram, "columns are sized for the chosen decimals");
+            snapshot.ramUsedGb = 27.3; snapshot.vramUsedGb = 9.9;
+            Check(!UpdateCapacityBudgets(snapshot, decimals), "usage must not resize the columns");
+        }
+        snapshot.ramTotalGb = 0.5; snapshot.ramUsedGb = 0.4; snapshot.vramTotalGb = 3.93; snapshot.vramUsedGb = 1;
+        Check(UpdateCapacityBudgets(snapshot, None) && g_capacityBudgets[0] == L"0.5/0.5G" && g_capacityBudgets[1] == L"3.9/3.9G",
+              "small capacities keep room for their decimals");
         g_capacityBudgets = budgets; g_capacityBudgetRevision = revision;
     }
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
