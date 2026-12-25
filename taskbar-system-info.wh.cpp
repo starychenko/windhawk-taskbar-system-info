@@ -1044,6 +1044,7 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -1238,7 +1239,7 @@ bool SyncPanel(WidgetPanel*& panel,
                HWND window,
                Grid host,
                const ModSettings& settings);
-bool DetachPanel(WidgetPanel*& panel);
+bool DetachPanel(WidgetPanel*& panel, bool xamlIsGone = false);
 void CloseOpenPanel();
 std::optional<HWND> DraggedTaskbarWindow();
 double PreferredTaskbarLeft(HWND window, double width, const ModSettings& settings);
@@ -1255,9 +1256,14 @@ std::chrono::steady_clock::time_point g_nextPlacementRetry{};
 uint32_t g_placementFailures = 0;
 bool g_placementIsFallback = false;
 bool g_placementLocationUnknown = false;
+// A frame can wait to load on one thread while a taskbar goes on another.
+struct LoadedRevoker {
+    FrameworkElement::Loaded_revoker revoker;
+    DWORD threadId = GetCurrentThreadId();
+};
+std::mutex g_loadedRevokersMutex;
 [[clang::no_destroy]]
-std::optional<std::list<FrameworkElement::Loaded_revoker>> g_loadedRevokers{
-    std::in_place};
+std::optional<std::list<LoadedRevoker>> g_loadedRevokers{std::in_place};
 
 [[clang::no_destroy]] TextBlock g_cpuLabel{nullptr};
 [[clang::no_destroy]] TextBlock g_cpuUsageText{nullptr};
@@ -10358,6 +10364,8 @@ void EnsureConfiguredTaskbarPlacement();
 void ResetPlacementRetryState();
 HWND FindPrimaryTaskbarWindow();
 bool IsCurrentProcessTaskbarWindow(HWND window, bool* secondary);
+void StartPlacementRetryWorker();
+void LeaveDestroyedTaskbar();
 
 bool SyncWidgetCopies();
 void RefreshWidgetCopies();
@@ -10401,6 +10409,27 @@ void RefreshTaskbarUi(bool refreshSystemState = true) {
     g_refreshInProgress = false;
 }
 
+// The end of a thread takes its windows without a message. Any other end of
+// the taskbar window reaches TaskbarNotificationsProc.
+bool TaskbarThreadEnded() {
+    HWND window = g_notificationWindow.load();
+    return window && !IsWindow(window);
+}
+// Windows closes XAML from a message of its own, before or after it destroys
+// the taskbar window. From then on a call on an element can read freed memory,
+// which no catch stops. Only its dispatcher may still be asked for, and that is
+// null by then. So whatever a message can start has to check this first.
+bool XamlIsGone(const Grid& element) {
+    try {
+        return element && !element.Dispatcher();
+    } catch (...) {
+        return true;
+    }
+}
+bool WidgetXamlIsGone() {
+    return TaskbarThreadEnded() || XamlIsGone(g_widgetHost);
+}
+
 LRESULT CALLBACK TaskbarNotificationsProc(HWND window, UINT message,
                                          WPARAM wParam, LPARAM lParam,
                                          UINT_PTR subclassId, DWORD_PTR) {
@@ -10408,10 +10437,9 @@ LRESULT CALLBACK TaskbarNotificationsProc(HWND window, UINT message,
         RemoveWindowSubclass(window, TaskbarNotificationsProc, subclassId);
         HWND expected = window;
         g_notificationWindow.compare_exchange_strong(expected, nullptr);
-        g_placementApplyPending = true;
-        ResetPlacementRetryState();
+        LeaveDestroyedTaskbar();
         RequestWidgetCopySync();
-    } else if (!g_unloading) {
+    } else if (!g_unloading && !WidgetXamlIsGone()) {
         if (message == g_taskbarRefreshMessage.load()) {
             RefreshTaskbarUi(wParam != 0);
             return 0;
@@ -10703,7 +10731,25 @@ Grid CreateNetworkRow(PCWSTR label,
 }
 
 bool RemoveWidget() {
+    bool gone = WidgetXamlIsGone();
+    if (!gone && g_widgetHost && !g_widgetHost.Dispatcher().HasThreadAccess())
+        return false;  // Only its own thread can remove it.
     RemovePlacementControl();
+    if (gone) {
+        // XAML has dropped the handlers. Without these references nothing below
+        // calls it; the timer cannot tick any more.
+        DetachPanel(g_widgetPanel, true);
+        g_borderSubscriptions = {};
+        g_actualThemeChangedToken = {};
+        g_rootSizeChangedToken = {};
+        g_rootLayoutUpdatedToken = {};
+        g_widget = nullptr;
+        g_widgetHost = nullptr;
+        g_rootGrid = nullptr;
+        g_taskItemsRepeater = nullptr;
+        g_timer = nullptr;
+        g_timerToken = {};
+    }
     if (!DetachPanel(g_widgetPanel))
         return false;
     if (g_widgetHost &&
@@ -11576,7 +11622,8 @@ void QueueCopyUpdate(HWND window) {
     }
 }
 void UpdateSecondaryWidget(SecondaryWidget& copy, bool refreshValues) {
-    if (copy.cleanupPending || copy.updating || !copy.model || !copy.settings)
+    if (copy.cleanupPending || copy.updating || !copy.model ||
+        !copy.settings || XamlIsGone(copy.view.host))
         return;
     // A root can be replaced before its Loaded/Unloaded events fire. Detect
     // that lifecycle change using only cached elements, without rediscovery.
@@ -11947,6 +11994,11 @@ void SyncCopyOnOwner(void* value) {
                static_cast<unsigned>(winrt::to_hresult()));
     }
 }
+// WM_NCDESTROY clears the flag. Without it the window ended with its thread,
+// where nothing is left to revoke.
+bool CopyThreadEnded(const SecondaryWidget& copy) {
+    return copy.subclassRegistered && !IsWindow(copy.window);
+}
 bool RetryPendingCopyCleanup() {
     std::vector<PendingCopyCleanup> pending;
     {
@@ -11961,6 +12013,12 @@ bool RetryPendingCopyCleanup() {
         } context{entry.copy};
         auto remove = [](void* value) {
             auto& context = *static_cast<Context*>(value);
+            if (CopyThreadEnded(*context.copy)) {
+                DetachPanel(context.copy->panel, true);
+                delete context.copy;
+                context.succeeded = true;
+                return;
+            }
             context.copy->timerRegistered = false;
             context.copy->subclassRegistered = false;
             if (DetachSecondaryWidget(*context.copy)) {
@@ -11981,6 +12039,8 @@ bool RetryPendingCopyCleanup() {
                 reinterpret_cast<LPARAM>(&ownerWindow));
             if (ownerWindow)
                 RunFromWindowThread(ownerWindow, remove, &context);
+            else if (CopyThreadEnded(*entry.copy))
+                remove(&context);
         }
         if (context.succeeded) {
             std::lock_guard lock(g_copyWindowsMutex);
@@ -12180,6 +12240,19 @@ void RemoveWidgetForMove(void* contextValue) {
     }
 }
 
+// Only its own thread can revoke a handler. While the mod is unloading, the
+// ones that are left are dropped, too.
+void DropLoadedRevokers() {
+    std::lock_guard lock(g_loadedRevokersMutex);
+    if (g_unloading) {
+        g_loadedRevokers.reset();
+    } else if (g_loadedRevokers) {
+        g_loadedRevokers->remove_if([](const LoadedRevoker& loaded) {
+            return loaded.threadId == GetCurrentThreadId();
+        });
+    }
+}
+
 struct RemoveTaskbarUiContext {
     bool succeeded = false;
 };
@@ -12198,7 +12271,7 @@ void RemoveFromCurrentTaskbar(void* contextValue) {
     succeeded = StopTimer() && succeeded;
     succeeded = RemoveTaskbarNotifications() && succeeded;
     try {
-        g_loadedRevokers.reset();
+        DropLoadedRevokers();
     } catch (...) {
         HRESULT error = winrt::to_hresult();
         Wh_Log(L"Removing taskbar Loaded handlers failed: %08X",
@@ -12220,6 +12293,22 @@ void RemoveFromCurrentTaskbar(void* contextValue) {
     if (context) {
         context->succeeded = succeeded;
     }
+}
+
+// The thread of the last taskbar ended before anything could be removed there.
+// Nothing runs on it any more, so any thread may let go of what it left.
+bool ForgetEndedTaskbarThread() {
+    if (!TaskbarThreadEnded()) {
+        return false;
+    }
+    RemoveWidget();
+    g_notificationWindow = nullptr;
+    g_taskbarWindow = nullptr;
+    // A new taskbar can have stored its own thread already.
+    if (!FindAnyWindowOnTaskbarThread(nullptr)) {
+        g_taskbarThreadId = 0;
+    }
+    return true;
 }
 
 void ResetPlacementRetryState() {
@@ -12332,9 +12421,20 @@ void ApplyOnTaskbarUiThreadImpl(void* contextValue) {
     if (g_unloading) {
         return;
     }
+    ForgetEndedTaskbarThread();
+    if (WidgetXamlIsGone()) {
+        return;  // This taskbar is closing.
+    }
     // Keep a retry timer even before the first successful injection. All state
-    // below is intentionally owned by Explorer's taskbar/XAML UI thread.
-    EnsureTimer();
+    // below is intentionally owned by Explorer's taskbar/XAML UI thread. A
+    // thread without a taskbar gets no timer, because unloading could not reach
+    // it there; the worker retries instead.
+    EnsureTaskbarNotifications();
+    if (g_notificationWindow) {
+        EnsureTimer();
+    } else if (!g_placementRetryWorkerRunning) {
+        StartPlacementRetryWorker();
+    }
 
     HWND requestedWindow = context->requestedWindow;
     if (!IsCurrentProcessTaskbarWindow(requestedWindow)) {
@@ -13162,7 +13262,8 @@ struct SourceWidgetOpacityContext {
 };
 void SetSourceWidgetOpacity(void* value) {
     auto& context = *static_cast<SourceWidgetOpacityContext*>(value);
-    if (!g_widgetHost || g_taskbarWindow.load() != context.source) {
+    if (!g_widgetHost || WidgetXamlIsGone() ||
+        g_taskbarWindow.load() != context.source) {
         return;
     }
     if (context.hide) {
@@ -13800,6 +13901,14 @@ LRESULT CALLBACK MoveEditorProc(HWND window,
         if (!g_moveEditor) {
             return DefWindowProcW(window, message, wParam, lParam);
         }
+        if (WidgetXamlIsGone()) {
+            // Destroying the window sends it more messages.
+            if (std::exchange(g_moveEditor->closing, true)) {
+                return DefWindowProcW(window, message, wParam, lParam);
+            }
+            DestroyWindow(window);
+            return 0;
+        }
         auto editorOwner = g_moveEditor;
         auto& editor = *editorOwner;
         if (message == WM_ERASEBKGND) {
@@ -14024,6 +14133,9 @@ LRESULT CALLBACK PlacementControlProc(HWND window,
                                       UINT message,
                                       WPARAM wParam,
                                       LPARAM lParam) {
+    if (WidgetXamlIsGone()) {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
     try {
         if (message == kGeometryMessage) {
             g_geometryQueued = false;
@@ -14102,6 +14214,12 @@ void EnsurePlacementControl(const ModSettings& settings) {
 void RemovePlacementControl() {
     if (!g_moveCommitting) {
         CancelMoveEditor();
+    }
+    if (g_moveEditorWindow && !IsWindow(g_moveEditorWindow)) {
+        // The editor ended with its thread, without WM_DESTROY.
+        g_moveEditorWindow = nullptr;
+        g_moveEditor.reset();
+        g_dragProjectionCache.reset();
     }
     if (g_placementControlWindow) {
         if (g_hotkeyRegistered) {
@@ -16361,11 +16479,17 @@ void TogglePanel(WidgetPanel& p) {
     }
 }
 
-bool DetachPanel(WidgetPanel*& panel) {
+bool DetachPanel(WidgetPanel*& panel, bool xamlIsGone) {
     if (!panel)
         return true;
     auto& p = *panel;
     EndPanel(p);
+    if (xamlIsGone) {
+        LeavePanelIcons(p);
+        delete panel;
+        panel = nullptr;
+        return true;
+    }
     // Keep the panel and the remaining handlers if one cannot be removed, so
     // its owner can retry before the module goes away.
     if (!RemovePanelHandlers(p, 0))
@@ -16513,6 +16637,29 @@ void StartPlacementRetryWorker() {
     }
 }
 
+// Called while a taskbar window is being destroyed, usually the last moment when
+// XAML is still open. If it was the last one of its thread, nothing of ours may
+// stay there, because unloading the mod could not reach it. This includes the
+// timer and a frame that waits to load: the worker looks for the next taskbar.
+// While another taskbar stays, so does the widget; if need be, it moves there.
+void LeaveDestroyedTaskbar() {
+    EnsureTaskbarNotifications();
+    if (GetWindowThreadProcessId(g_notificationWindow, nullptr) !=
+        GetCurrentThreadId()) {
+        RemoveTaskbarUiContext context;
+        RemoveFromCurrentTaskbar(&context);
+        if (!context.succeeded) {
+            RemoveFromCurrentTaskbar(&context);
+        }
+    }
+    if (g_unloading) {
+        return;
+    }
+    ResetPlacementRetryState();
+    g_placementApplyPending = true;
+    StartPlacementRetryWorker();
+}
+
 void StopPlacementRetryWorker() {
     std::optional<std::thread> worker;
     HANDLE wakeEvent = nullptr;
@@ -16577,6 +16724,7 @@ void ApplyLoadedTaskbarFrame(FrameworkElement taskbarFrame) {
     if (g_unloading) {
         return;
     }
+    ForgetEndedTaskbarThread();
     RequestWidgetCopySync();
     ResetPlacementRetryState();
     if (!taskbarFrame) {
@@ -16612,7 +16760,7 @@ TaskbarFrame_Constructor_t TaskbarFrame_Constructor_Original = nullptr;
 void* WINAPI TaskbarFrame_Constructor_Hook(void* pThis) {
     void* result = TaskbarFrame_Constructor_Original(pThis);
     g_taskbarThreadId = GetCurrentThreadId();
-    if (g_unloading || !g_loadedRevokers) {
+    if (g_unloading) {
         return result;
     }
 
@@ -16620,23 +16768,27 @@ void* WINAPI TaskbarFrame_Constructor_Hook(void* pThis) {
         FrameworkElement taskbarFrame = nullptr;
         reinterpret_cast<::IUnknown**>(pThis)[1]->QueryInterface(
             winrt::guid_of<FrameworkElement>(), winrt::put_abi(taskbarFrame));
-        if (!taskbarFrame) {
+        std::lock_guard lock(g_loadedRevokersMutex);
+        if (!taskbarFrame || !g_loadedRevokers) {
             return result;
         }
 
         g_loadedRevokers->emplace_back();
         auto revoker = std::prev(g_loadedRevokers->end());
         try {
-            *revoker = taskbarFrame.Loaded(
+            revoker->revoker = taskbarFrame.Loaded(
                 winrt::auto_revoke_t{},
                 [revoker](IInspectable const& sender,
                           RoutedEventArgs const&) {
-                    if (!g_loadedRevokers) {
-                        return;
-                    }
                     FrameworkElement loadedFrame =
                         sender.try_as<FrameworkElement>();
-                    g_loadedRevokers->erase(revoker);
+                    {
+                        std::lock_guard lock(g_loadedRevokersMutex);
+                        if (!g_loadedRevokers) {
+                            return;
+                        }
+                        g_loadedRevokers->erase(revoker);
+                    }
                     if (g_unloading) {
                         return;
                     }
@@ -16767,8 +16919,9 @@ void CloseMetricSources() {
 }
 
 bool TearDownTaskbarUi() {
+    bool threadEnded = ForgetEndedTaskbarThread();
     if (!g_taskbarUiResourcesRegistered) {
-        g_loadedRevokers.reset();
+        DropLoadedRevokers();
         g_taskbarWindow = nullptr;
         g_taskbarThreadId = 0;
         return true;
@@ -16797,6 +16950,11 @@ bool TearDownTaskbarUi() {
         if (RunFromWindowThread(window, RemoveFromCurrentTaskbar, &context)) {
             return context.succeeded;
         }
+    }
+    if (threadEnded && !attemptedThreadCount) {
+        DropLoadedRevokers();
+        g_taskbarUiResourcesRegistered = false;
+        return true;
     }
     return false;
 }

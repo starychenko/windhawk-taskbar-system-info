@@ -701,6 +701,11 @@ the recording on this page. They show the real panel with made-up apps, so no
 program of your computer gets into them. Give a changed picture a new file name:
 the Windhawk catalog keeps the first file it sees at an address.
 
+The test also closes a stand-in taskbar, its XAML and its thread in 21 orders,
+each in a process of its own. The widget must let go in all of them, keep working
+on a taskbar that stays, come back on a new one and leave nothing when the mod is
+unloaded.
+
 These isolated checks do not inject Explorer, change desktop DPI or prove a
 physical move between monitors with different taskbar heights.
 
