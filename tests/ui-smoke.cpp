@@ -1843,7 +1843,7 @@ int wmain(int argc, wchar_t** argv) {
     StopFontGraphics();
     if (g_fontGraphicsToken || !cleanup.succeeded || g_widget || g_widgetHost || g_timer ||
         g_rootSizeChangedToken.value || g_actualThemeChangedToken.value ||
-        g_rootLayoutUpdatedToken.value || g_systemTrayFrame ||
+        g_rootLayoutUpdatedToken.value ||
         g_borderSubscriptions.brush || g_borderSubscriptions.radius) {
         std::cerr << "XAML cleanup did not release all widget resources\n";
         result = 1;

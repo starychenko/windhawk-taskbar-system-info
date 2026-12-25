@@ -977,7 +977,6 @@ event_token g_rootSizeChangedToken{};
 event_token g_rootLayoutUpdatedToken{};
 [[clang::no_destroy]] Grid g_rootGrid{nullptr};
 [[clang::no_destroy]] FrameworkElement g_taskItemsRepeater{nullptr};
-[[clang::no_destroy]] FrameworkElement g_systemTrayFrame{nullptr};
 bool g_applyingTaskbarPlacement = false;
 HWND g_placementControlWindow = nullptr;
 bool g_geometryQueued = false;
@@ -6892,7 +6891,6 @@ bool RemoveWidget() {
     g_hostLayoutState = {};
     g_rootGrid = nullptr;
     g_taskItemsRepeater = nullptr;
-    g_systemTrayFrame = nullptr;
     g_cpuLabel = nullptr;
     g_cpuUsageText = nullptr;
     g_cpuTempText = nullptr;
@@ -7088,16 +7086,6 @@ bool InjectWidget(FrameworkElement taskbarFrame) {
     RegisterWidgetBorderCallbacks(host, g_borderSubscriptions);
     g_taskItemsRepeater =
         FindDirectChildByName(root, L"TaskbarFrameRepeater");
-    FrameworkElement searchRoot = taskbarFrame;
-    if (auto xamlRoot = taskbarFrame.XamlRoot()) {
-        if (auto content = xamlRoot.Content().try_as<FrameworkElement>()) {
-            searchRoot = content;
-        }
-    }
-    g_systemTrayFrame = FindChildRecursive(searchRoot, [](FrameworkElement child) {
-        return winrt::get_class_name(child) == L"SystemTray.SystemTrayFrame" ||
-               child.Name() == L"SystemTrayFrame";
-    });
     auto sizeChanged = [](auto const&, auto const&) { QueueTaskbarPlacement(); };
     g_rootSizeChangedToken = root.SizeChanged(sizeChanged);
     // SizeChanged can run before sibling positions have finished arranging.
