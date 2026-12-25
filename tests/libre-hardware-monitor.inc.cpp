@@ -598,6 +598,7 @@ void LhmWorkerLifecycle() {
         Check(!sample().cpuTemp, "the first sample does not wait for the network");
         Check(WaitUntil([&] { return sample().cpuTemp == 58; }), "the reading arrives with a later sample");
         auto snapshot = sample();
+        Check(server.connections == 1, "one request supplies the first readings");
         Check(snapshot.gpuTemp == 44 && snapshot.cpuTempProvider == TemperatureProvider::LibreHardwareMonitor &&
                   snapshot.gpuTempProvider == TemperatureProvider::LibreHardwareMonitor,
               "missing CPU and GPU temperatures come from LibreHardwareMonitor");
@@ -718,6 +719,48 @@ void LhmWorkerLifecycle() {
     Check(LhmRetryDelay(1) == std::chrono::seconds(2) && LhmRetryDelay(2) == std::chrono::seconds(4) &&
               LhmRetryDelay(5) == std::chrono::seconds(30) && LhmRetryDelay(1000) == std::chrono::seconds(30),
           "the pause doubles up to half a minute");
+
+    // The real metrics thread: the first sample already has a reading, also
+    // after a settings change, and no reading is an interval old.
+    {
+        LoopbackServer server(Answers(HttpOk(LhmMachine())));
+        fake::logLines.clear();
+        auto previous = CurrentSettings();
+        auto live = std::make_shared<ModSettings>();
+        live->temperatureSource = TemperatureSource::Auto;
+        live->lhmPort = server.Port();
+        live->updateInterval = 3;
+        { std::lock_guard lock(g_settingsMutex); g_settings = live; }
+        uint64_t sequence = 0;
+        auto next = [&] {
+            MetricsSnapshot latest;
+            std::vector<MetricsSnapshot> samples;
+            uint64_t last = sequence;
+            Check(WaitUntil([&] { samples.clear(); return GetMetricsSince(last, latest, sequence, samples) && !samples.empty(); }), "the next sample arrives");
+            return samples.front();
+        };
+        auto readingAge = [&](const MetricsSnapshot& shown) {
+            std::lock_guard lock(g_lhm.mutex);
+            return std::chrono::duration<double>(shown.capturedAt - g_lhm.reading->capturedAt).count();
+        };
+        Check(StartMetricsWorker(), "the metrics thread starts");
+        Check(next().cpuTemp == 58, "the first sample already has the temperature");
+        auto second = next();
+        Check(second.cpuTemp == 58 && readingAge(second) > 0 && readingAge(second) < 1, "a sample shows a reading taken just before it");
+        int before = server.connections;
+        Check(before <= 3, "requests follow the samples");
+        auto filtered = std::make_shared<ModSettings>(*live);
+        filtered->cpuTempSensor = L"tctl";
+        { std::lock_guard lock(g_settingsMutex); g_settings = filtered; }
+        WakeMetricsWorker();
+        Check(WaitUntil([&] { return server.connections > before; }, 1000), "a settings change asks at once, not at the next sample");
+        auto changed = next();
+        Check(changed.cpuTemp == 58 && readingAge(changed) < 1, "the first sample after a settings change has the temperature");
+        Check(logged(L"LibreHardwareMonitor answers") == 2, "one log line for each start");
+        StopMetricsWorker();
+        { std::lock_guard lock(g_settingsMutex); g_settings = previous; }
+        CacheAdapter();
+    }
 
     // The real metrics thread without memory for its own work: samples pause,
     // Explorer lives on, and samples return with the memory.

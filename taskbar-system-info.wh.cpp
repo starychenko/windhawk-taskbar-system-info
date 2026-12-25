@@ -1005,6 +1005,8 @@ constexpr size_t kLhmMaximumTemperatures = 1024;
 constexpr size_t kLhmMaximumTextBytes = 512;  // Of one name, value or key.
 constexpr unsigned kLhmMaximumJsonDepth = 64;
 constexpr int kDefaultLhmPort = 8085;
+// A reading is requested this long before the sample that shows it.
+constexpr auto kLhmRequestLead = std::chrono::milliseconds(500);
 constexpr auto kLhmRequestTimeout = std::chrono::seconds(3);
 constexpr uint32_t kHwInfoSignature = 0x53695748;  // "HWiS"
 constexpr uint32_t kHwInfoTemperatureType = 1;
@@ -3753,6 +3755,10 @@ LhmAttempt RequestLhmTemperatures(const LhmRequest& request) {
     return attempt;
 }
 
+SampleTime AdvanceSampleDeadline(SampleTime previous,
+                                  SampleTime now,
+                                  std::chrono::seconds interval);
+
 void RunLhmWorker() {
     struct Winsock {
         WSADATA data{};
@@ -3767,8 +3773,9 @@ void RunLhmWorker() {
     std::optional<uint64_t> revision;
     unsigned failures = 0;
     SampleTime nextRequest{};
+    // Set after a success: the next request follows the metrics samples.
+    std::optional<SampleTime> answeredAt;
     for (;;) {
-        std::chrono::seconds interval;
         SampleTime idleAt;
         auto now = SampleTime::clock::now();
         {
@@ -3781,8 +3788,15 @@ void RunLhmWorker() {
                 revision = g_lhm.revision;
                 failures = 0;
                 nextRequest = {};
+                answeredAt.reset();
             }
-            interval = g_lhm.interval;
+            if (answeredAt) {
+                nextRequest = std::min(
+                    AdvanceSampleDeadline(
+                        g_lhm.lastDemand + g_lhm.interval - kLhmRequestLead,
+                        *answeredAt, g_lhm.interval),
+                    *answeredAt + g_lhm.interval);
+            }
         }
         if (now < nextRequest) {
             auto pause = std::chrono::ceil<std::chrono::milliseconds>(
@@ -3828,8 +3842,13 @@ void RunLhmWorker() {
         LogLhmState({attempt.status, attempt.httpStatus,
                      connected && !selection.cpu, selection.gpuAmbiguous},
                     port);
-        failures = useful ? 0 : failures + 1;
-        nextRequest = now + (useful ? interval : LhmRetryDelay(failures));
+        if (useful) {
+            failures = 0;
+            answeredAt = SampleTime::clock::now();
+        } else {
+            answeredAt.reset();
+            nextRequest = now + LhmRetryDelay(++failures);
+        }
     }
 }
 
@@ -3845,10 +3864,15 @@ void LhmWorkerProc() {
 // Metrics thread only, like StopLhmWorker. False when no thread can run now.
 bool EnsureLhmWorker() {
     if (g_lhm.thread) {
-        // The thread leaves when it is not needed. Joining it then takes no
-        // time; until it has finished, the next sample tries again.
+        // The thread leaves when it is not needed. One that was told to stop
+        // does so at once, because every wait in it watches the event.
+        bool retired;
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            retired = g_lhm.stop;
+        }
         HANDLE handle = g_lhm.thread->native_handle();
-        if (WaitForSingleObject(handle, 0) != WAIT_OBJECT_0) {
+        if (!retired && WaitForSingleObject(handle, 0) != WAIT_OBJECT_0) {
             return true;
         }
         g_lhm.thread->join();
@@ -3860,6 +3884,8 @@ bool EnsureLhmWorker() {
             return false;
         }
     }
+    // A signal meant for the previous thread must not cancel the first request.
+    ResetEvent(g_lhm.wakeEvent);
     {
         std::lock_guard lock(g_lhm.mutex);
         g_lhm.stop = false;
@@ -4621,6 +4647,16 @@ bool MatchesGpuAdapter(const std::wstring& instance,
     return !adapter || Contains(ToLower(instance), adapter->luid);
 }
 
+// Lets LibreHardwareMonitor's thread, if these settings need it, start before
+// the next sample instead of during it.
+void PrepareTemperatures(const ModSettings& settings) {
+    if (settings.temperatureSource == TemperatureSource::Auto ||
+        settings.temperatureSource == TemperatureSource::LibreHardwareMonitor) {
+        MetricsSnapshot unused;
+        ReadTemperatures(unused, settings);
+    }
+}
+
 void CloseMetricSources();
 
 constexpr auto kPdhCounterRetryInterval = std::chrono::seconds(30);
@@ -5376,9 +5412,11 @@ void MetricsWorkerProc() {
         }
     };
     guarded([] {
+        auto settings = CurrentSettings();
         ReadCpuUsage();
-        EnsureCpuPdhQuery(*CurrentSettings());
+        EnsureCpuPdhQuery(*settings);
         EnsurePdhQuery();
+        PrepareTemperatures(*settings);
     });
 
     auto nextSample = std::chrono::steady_clock::now() +
@@ -5414,6 +5452,7 @@ void MetricsWorkerProc() {
                 RetireLhmWorker();
                 EnsureCpuPdhQuery(*settings);
                 EnsurePdhQuery();
+                PrepareTemperatures(*settings);
             });
             // No near-zero settings-change sample. The next measurement gets
             // a complete interval, while the UI may re-render the last sample.
