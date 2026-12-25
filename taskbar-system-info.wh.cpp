@@ -7006,6 +7006,8 @@ class PanelSampler {
     const uint32_t run_;
     // The classes are numbers because the headers don't know all of them.
     NTSTATUS(NTAPI* querySystem_)(ULONG, void*, ULONG, ULONG*) = nullptr;
+    NTSTATUS(NTAPI* querySystemEx_)(ULONG, void*, ULONG, void*, ULONG,
+                                    ULONG*) = nullptr;
     NTSTATUS(NTAPI* queryProcess_)(HANDLE, ULONG, void*, ULONG, ULONG*) =
         nullptr;
     bool diskWorkKnown_ = false;
@@ -7033,6 +7035,8 @@ PanelSampler::PanelSampler(uint32_t run) : run_(run) {
     if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
         querySystem_ = reinterpret_cast<decltype(querySystem_)>(
             GetProcAddress(ntdll, "NtQuerySystemInformation"));
+        querySystemEx_ = reinterpret_cast<decltype(querySystemEx_)>(
+            GetProcAddress(ntdll, "NtQuerySystemInformationEx"));
         queryProcess_ = reinterpret_cast<decltype(queryProcess_)>(
             GetProcAddress(ntdll, "NtQueryInformationProcess"));
     }
@@ -7089,32 +7093,33 @@ const SYSTEM_PROCESS_INFORMATION* PanelSampler::ReadProcessList() {
     return nullptr;
 }
 
+// More than 64 processors come in groups, and each group is asked for by itself.
 std::optional<PanelProcessorTimes> PanelSampler::ReadProcessorTimes() {
-    std::vector<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> processors(
-        GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
-    ULONG size = 0;
-    if (!querySystem_ || processors.empty() ||
-        querySystem_(SystemProcessorPerformanceInformation, processors.data(),
-                     static_cast<ULONG>(processors.size() *
-                                        sizeof(processors[0])),
-                     &size) < 0 ||
-        size < sizeof(processors[0])) {
-        return std::nullopt;
-    }
-    size_t count = std::min(processors.size(), size / sizeof(processors[0]));
     PanelProcessorTimes times;
-    for (size_t i = 0; i < count; i++) {
-        const auto& item = processors[i];
-        times.total += static_cast<double>(item.KernelTime.QuadPart +
-                                           item.UserTime.QuadPart);
-        times.idle += static_cast<double>(item.IdleTime.QuadPart);
-        times.interrupts += static_cast<double>(item.Reserved1[0].QuadPart +
-                                                item.Reserved1[1].QuadPart);
+    std::vector<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> processors;
+    WORD groups = GetActiveProcessorGroupCount();
+    for (WORD group = 0; group < groups; group++) {
+        processors.resize(GetActiveProcessorCount(group));
+        ULONG size = 0;
+        if (!querySystemEx_ ||
+            querySystemEx_(SystemProcessorPerformanceInformation, &group,
+                           sizeof(group), processors.data(),
+                           static_cast<ULONG>(processors.size() *
+                                              sizeof(processors[0])),
+                           &size) < 0) {
+            return std::nullopt;
+        }
+        processors.resize(
+            std::min(processors.size(), size / sizeof(processors[0])));
+        for (const auto& item : processors) {
+            times.total += static_cast<double>(item.KernelTime.QuadPart +
+                                               item.UserTime.QuadPart);
+            times.idle += static_cast<double>(item.IdleTime.QuadPart);
+            times.interrupts += static_cast<double>(item.Reserved1[0].QuadPart +
+                                                    item.Reserved1[1].QuadPart);
+        }
     }
-    // Only one group of processors is reported; the others are taken as equal.
-    double scale = static_cast<double>(processors.size()) / count;
-    return PanelProcessorTimes{times.total * scale, times.idle * scale,
-                               times.interrupts * scale};
+    return times.total > 0 ? std::optional(times) : std::nullopt;
 }
 
 std::optional<uint64_t> PanelSampler::ReadDiskWork(HANDLE process) const {
