@@ -1340,7 +1340,7 @@ int wmain(int argc, wchar_t** argv) {
                     VerifyPreviewedWidget(&verification); return verification.fits;
                 }, [&] { ApplyWidgetSettings(); return true; }))
                 throw std::runtime_error("Saving a valid reserved preview changed its layout or position");
-            auto stored = ParseProfiles(uiStorage::values.at(L"placement.v1"));
+            auto stored = ParseProfiles(uiStorage::values.at(L"placement.v2"));
             if (!stored || stored->target != next->target || stored->positions != next->positions)
                 throw std::runtime_error("Verified reserved placement was not persisted");
             SetPlacementProfiles(*stored); ApplyWidgetSettings();
@@ -1655,8 +1655,8 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t oldSequence = g_moveEditor->visual.sequence;
         MetricsSnapshot live; live.capturedAt = SampleTime::clock::now();
         live.cpuAvailable = live.gpuAvailable = live.ramAvailable = live.vramAvailable = true;
-        live.cpu = 61; live.gpu = 33; live.ram = 67; live.ramUsedGb = 21.4; live.ramTotalGb = 32;
-        live.vram = 42; live.vramUsedGb = 10.1; live.vramTotalGb = 24;
+        live.cpu = 61; live.gpu = 33; live.ram = 67; live.ramUsedGb = 21.4; live.ramTotalGb = 31.8;
+        live.vram = 64; live.vramUsedGb = 10.1; live.vramTotalGb = 15.6719;
         live.cpuTemp = 72; live.gpuTemp = 56;
         PublishMetrics(live); UpdateWidgetText(true);
         g_moveEditor->dragging = true;
@@ -1664,6 +1664,8 @@ int wmain(int argc, wchar_t** argv) {
         if (g_moveEditor->visual.sequence <= oldSequence || g_moveEditor->visual.texts[1].text != L"61%" ||
             g_moveEditor->visual.texts[4].text != L"67%" || g_widgetHost.Opacity() != 0)
             throw std::runtime_error("Live preview stopped following metrics while dragging");
+        if (g_moveEditor->visual.texts[5].text != L"21.4/32G" || g_moveEditor->visual.texts[11].text != L"10.1/15.7G")
+            throw std::runtime_error("RAM must show the installed size and VRAM the fractional total");
         tintAlpha = surface->pixels[2 * surface->width + surface->width / 2] >> 24;
         if (tintAlpha < 100 || tintAlpha >= 255)
             throw std::runtime_error("Active dragging lost its translucent background");
@@ -1841,7 +1843,7 @@ int wmain(int argc, wchar_t** argv) {
     StopFontGraphics();
     if (g_fontGraphicsToken || !cleanup.succeeded || g_widget || g_widgetHost || g_timer ||
         g_rootSizeChangedToken.value || g_actualThemeChangedToken.value ||
-        g_rootLayoutUpdatedToken.value || g_systemTrayFrame ||
+        g_rootLayoutUpdatedToken.value ||
         g_borderSubscriptions.brush || g_borderSubscriptions.radius) {
         std::cerr << "XAML cleanup did not release all widget resources\n";
         result = 1;

@@ -219,6 +219,10 @@ inline LSTATUS RegistryValue(HKEY key, LPCWSTR name, LPDWORD reserved, LPDWORD t
 }
 inline std::map<std::wstring, std::wstring> localStorage;
 inline bool localSaveFails = false;
+// Portable Windhawk keeps mod storage in an INI file, which has no line breaks:
+// 1.7.3 saves each one as a space, 2.0 refuses the value. The registry keeps them.
+enum class StorageKind { Registry, Ini17, Ini20 };
+inline StorageKind storageKind = StorageKind::Registry;
 inline size_t GetLocalString(PCWSTR key, PWSTR buffer, size_t capacity) {
     auto it = localStorage.find(key);
     if (it == localStorage.end()) return 0;
@@ -229,7 +233,12 @@ inline size_t GetLocalString(PCWSTR key, PWSTR buffer, size_t capacity) {
 }
 inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
     if (localSaveFails) return FALSE;
-    localStorage[key] = value; return TRUE;
+    std::wstring text = value;
+    if (storageKind != StorageKind::Registry && text.find_first_of(L"\r\n") != std::wstring::npos) {
+        if (storageKind == StorageKind::Ini20) return FALSE;
+        std::replace_if(text.begin(), text.end(), [](wchar_t c) { return c == L'\r' || c == L'\n'; }, L' ');
+    }
+    localStorage[key] = text; return TRUE;
 }
 } // namespace fake
 

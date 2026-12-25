@@ -112,15 +112,30 @@ void HistoryAndScheduling() {
     Check(Near(WidgetHeightForTaskbar(0), 38), "unmeasured layout needs a sane fallback");
     Check(Near(WidgetHeightForTaskbar(std::numeric_limits<double>::quiet_NaN()), 38),
           "invalid layout measurement must not propagate");
-    Check(FormatCapacity(0.4, 0.5, true) == L"0.4/0.5G", "512 MiB capacity must not show zero");
-    Check(FormatCapacity(15.1, 15.6719, true) == L"15.1/15.7G",
+    for (bool vram : {false, true}) {
+        Check(FormatCapacity(0.4, 0.5, true, vram) == L"0.4/0.5G", "512 MiB capacity must not show zero");
+        Check(FormatCapacity(2.3, 24.0, true, vram) == L"2.3/24G", "whole total stays without decimals");
+        Check(FormatCapacity(1.0, 3.93, true, vram) == L"1.0/3.9G", "small totals keep the finer threshold");
+        Check(FormatCapacity(23.3, 63.9124, true, vram) == L"23.3/64G" &&
+                  FormatCapacity(2.3, 23.9427, true, vram) == L"2.3/24G",
+              "a small firmware reservation must still read as the installed size");
+    }
+    Check(FormatCapacity(15.1, 15.6719, true, true) == L"15.1/15.7G",
           "fractional VRAM total must not round up to a whole card");
-    Check(FormatCapacity(2.3, 24.0, true) == L"2.3/24G", "whole total stays without decimals");
-    Check(FormatCapacity(62.1, 95.75, true) == L"62.1/95.8G", "fractional RAM total keeps one decimal");
-    Check(FormatCapacity(23.3, 63.9124, true) == L"23.3/64G" &&
-              FormatCapacity(2.3, 23.9427, true) == L"2.3/24G",
-          "a small firmware reservation must still read as the installed size");
-    Check(FormatCapacity(1.0, 3.93, true) == L"1.0/3.9G", "small totals keep the finer threshold");
+    Check(FormatCapacity(12.0, 31.8, true, false) == L"12.0/32G" &&
+              FormatCapacity(9.4, 15.67, true, false) == L"9.4/16G" &&
+              FormatCapacity(62.1, 95.75, true, false) == L"62.1/96G",
+          "usable RAM must still read as the installed size");
+    {
+        auto budgets = g_capacityBudgets; auto revision = g_capacityBudgetRevision;
+        MetricsSnapshot snapshot; snapshot.ramAvailable = snapshot.vramAvailable = true;
+        snapshot.ramUsedGb = 12; snapshot.ramTotalGb = 31.8;
+        snapshot.vramUsedGb = 2; snapshot.vramTotalGb = 15.6719;
+        UpdateCapacityBudgets(snapshot);
+        Check(g_capacityBudgets[0] == L"31.8/32G", "RAM column is sized for the installed size, not the usable size");
+        Check(g_capacityBudgets[1] == L"15.7/15.7G", "VRAM column is sized for the fractional total");
+        g_capacityBudgets = budgets; g_capacityBudgetRevision = revision;
+    }
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
     std::string originalLocale = locale ? locale : "C";
     // Windows locale name; if unavailable, the ordinary checks still run.
@@ -605,7 +620,7 @@ void MovePreferences() {
     Check(parsed && parsed->target == L"display-b" && parsed->monitor == 2 && parsed->offset == 2000 &&
           Near(parsed->positions.at(L"display-a"), .25), "per-display positions survive serialization");
     Check(SerializeProfiles(*parsed) == saved, "profile serialization is deterministic");
-    for (auto invalid : {L"", L"2\n1 10\n\n", L"1\n33 10\n\n", L"1\n1 -10\n\n", L"1\n1 10\nx\t\n",
+    for (auto invalid : {L"", L"2|33 10||", L"2|1 10|", L"2|1 10||x\t.1", L"2|1 10||x\t.1|x\t.2|", L"1|1 10||", L"2\n1 10\n\n", L"1\n33 10\n\n", L"1\n1 -10\n\n", L"1\n1 10\nx\t\n",
                          L"1\n1 10\n\nx\tNaN\n", L"1\n1 10\n\nx\t1.1\n", L"1\n1 10\n\nx\t.1\nx\t.2\n",
                          L"1\n1 \n\n", L"1\n1 2147483648\n\n", L"1\n1  10\n\n", L"1\n1 10junk\n\n"})
         Check(!ParseProfiles(invalid), "corrupt saved data must not become a placement");
@@ -648,6 +663,26 @@ void MovePreferences() {
           "profile bound rejects only new displays and still allows updating an existing one");
     SetPlacementProfiles(profiles);
     Check(PlacementProfilesSnapshot().target == L"display-b", "profile snapshots are copied safely");
+    for (auto kind : {fake::StorageKind::Registry, fake::StorageKind::Ini17, fake::StorageKind::Ini20}) {
+        fake::storageKind = kind; fake::localStorage.clear();
+        Check(SavePlacementProfiles(profiles), "saved positions are accepted by registry and portable INI storage");
+        SetPlacementProfiles({}); LoadPlacementProfiles();
+        auto loaded = PlacementProfilesSnapshot();
+        Check(loaded.target == profiles.target && loaded.monitor == 2 && loaded.offset == 2000 &&
+              loaded.positions == profiles.positions, "saved positions survive a reload from registry and portable INI storage");
+    }
+    fake::storageKind = fake::StorageKind::Registry; fake::localStorage.clear();
+    const std::wstring legacy = L"1\n2 2000\ndisplay-b\ndisplay-a\t0.25\ndisplay-b\t0.75\n";
+    fake::localStorage[L"placement.v1"] = legacy;
+    SetPlacementProfiles({}); LoadPlacementProfiles();
+    Check(PlacementProfilesSnapshot().target == L"display-b" && PlacementProfilesSnapshot().positions == profiles.positions,
+          "positions saved by 1.9.1 and earlier are still read");
+    Check(SavePlacementProfiles(*reset) && fake::localStorage[L"placement.v1"] == legacy,
+          "saving in the new format keeps the old value for an older mod version");
+    SetPlacementProfiles(profiles); LoadPlacementProfiles();
+    Check(PlacementProfilesSnapshot().target.empty() && PlacementProfilesSnapshot().positions.empty(),
+          "a confirmed Home reset is not undone by the old value");
+    fake::localStorage.clear(); SetPlacementProfiles(profiles);
     for (int failure = 0; failure < 5; ++failure) {
         fake::localSaveFails = false; SavePlacementProfiles(profiles);
         int applied = 0, verified = 0, restored = 0;
@@ -661,18 +696,18 @@ void MovePreferences() {
         }, [&] { ++verified; return failure != 1; }, [&] { ++restored; return true; });
         Check(!success && applied == 1 && restored == 1 && !g_moveCommitting &&
               PlacementProfilesSnapshot().target == profiles.target &&
-              ParseProfiles(fake::localStorage[L"placement.v1"])->target == profiles.target,
+              ParseProfiles(fake::localStorage[L"placement.v2"])->target == profiles.target,
               "failed transfer, layout, storage, cancellation or exception restores preference and releases commit state");
         Check(verified == (failure == 0 || failure == 4 ? 0 : 1), "unapplied or throwing transfers are never verified or saved");
     }
     fake::localSaveFails = false; int restored = 0;
     Check(CompleteMoveTransaction(profiles, *confirmed, g_moveEpoch.load(), [] { return true; },
           [] { return true; }, [&] { ++restored; return true; }) && !restored && !g_moveCommitting &&
-          ParseProfiles(fake::localStorage[L"placement.v1"])->target == L"display-c",
+          ParseProfiles(fake::localStorage[L"placement.v2"])->target == L"display-c",
           "successful transfer and verification persist the confirmed target without rollback");
     Check(CompleteMoveTransaction(*confirmed, *reset, g_moveEpoch.load(), [] { return true; },
           [] { return true; }, [] { return true; }) && PlacementProfilesSnapshot().positions.empty() &&
-          ParseProfiles(fake::localStorage[L"placement.v1"])->target.empty(), "confirmed Home reset is persisted only after successful placement");
+          ParseProfiles(fake::localStorage[L"placement.v2"])->target.empty(), "confirmed Home reset is persisted only after successful placement");
     fake::localStorage.clear();
     SetPlacementProfiles({});
 }
@@ -1540,7 +1575,7 @@ void MoveWindowLifecycle() {
     SetPlacementProfiles({}); LoadPlacementProfiles();
     Check(PlacementProfilesSnapshot().target == L"test-display", "reload persisted target after a fresh in-memory state");
     fake::localSaveFails = true;
-    Check(!SavePlacementProfiles({}) && ParseProfiles(fake::localStorage[L"placement.v1"])->target == L"test-display",
+    Check(!SavePlacementProfiles({}) && ParseProfiles(fake::localStorage[L"placement.v2"])->target == L"test-display",
           "storage failure preserves the previously persisted target");
     fake::localSaveFails = false;
     RemovePlacementControl();
