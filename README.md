@@ -2,14 +2,16 @@
 
 CPU, GPU, RAM and VRAM on the Windows 11 taskbar. Usage, temperatures and
 history graphs stay in one widget. It adapts to the free space and taskbar
-height, and you can drag it to another position or monitor.
+height, and you can drag it to another position or monitor. An optional panel
+shows which apps load the PC.
 
 ![Dark theme with sample CPU, GPU, RAM and VRAM readings](assets/widget-dark.png)
 
 The images on this page use the mod's actual XAML widget and native move renderer.
 The readings match a workstation snapshot: Ryzen 9 5900X, 64 GB RAM and Radeon
-RX 7900 XTX with 24 GB VRAM. Graph history is illustrative. These are isolated
-renders, not screenshots of a live Explorer session.
+RX 7900 XTX with 24 GB VRAM. Graph history is illustrative, and so are the apps
+and loads in the details panel. These are isolated renders, not screenshots of a
+live Explorer session.
 
 The widget shows CPU and GPU usage, their temperatures, and a history graph for
 each. RAM and VRAM show the percentage, used/total capacity and a thin usage bar.
@@ -24,13 +26,16 @@ Normal readings use the taskbar text color. Temperature and memory alerts add
 color when a threshold is reached. Light, dark and Windows high-contrast themes
 are supported. You can also set the fonts, colors, opacity and alert thresholds.
 
-In normal use, clicks pass through to the taskbar. An optional
-[details panel](#details-panel) opens on a click and shows which apps load the PC.
+In normal use, clicks pass through to the taskbar. With the optional
+[details panel](#details-panel), a click on the widget shows what loads the PC:
 
-To enable moving, set **Move widget hotkey** to an unused combination and press it. The widget stays
-live, gets a hand cursor and a translucent background only while dragging, and
-snaps to a usable place. A red frame means the position cannot be saved.
-**Enter** saves it, **Esc** cancels it.
+<img src="assets/details-panel.gif" width="640" alt="Recording: a click on the widget opens the details panel, an app opens into its parts, then the memory, disk and GPU pages">
+
+To move the widget, set **Move widget hotkey** to an unused combination and press
+it, or choose **Move** in the details panel. The widget stays live, gets a hand
+cursor and a translucent background only while dragging, and snaps to a usable
+place. A red frame means the position cannot be saved. **Enter** saves it,
+**Esc** cancels it.
 
 ## Quick start
 
@@ -43,9 +48,11 @@ snaps to a usable place. A red frame means the position cannot be saved.
 3. Set **Move widget hotkey** to an unused combination, press it, drag the widget
    along the taskbar, then press **Enter**.
    You can drag onto another monitor's taskbar too. **Esc** keeps the old position.
-4. If you want space before Start, enable **Reserve space before the Start button**.
+4. To see which apps load the PC, enable **Open the details panel by clicking
+   the widget** and click the widget. See [Details panel](#details-panel).
+5. If you want space before Start, enable **Reserve space before the Start button**.
    The mod only shifts the button group when the measured controls still fit.
-5. Set **Taskbar monitor** and **Left offset** if you prefer to use settings.
+6. Set **Taskbar monitor** and **Left offset** if you prefer to use settings.
    Monitor 1 is the primary display. Changing the monitor setting overrides the
    display selected by dragging.
 
@@ -67,6 +74,16 @@ are simulated in the high-contrast example.
 | Larger text at 200% scale | Windows high-contrast colors |
 | --- | --- |
 | ![Large text at 200 percent scale](assets/widget-large-text.png) | ![High-contrast move frame](assets/widget-high-contrast.png) |
+
+The [details panel](#details-panel) with made-up apps and loads:
+
+| An app opened into its parts | A CPU that is too hot, light theme |
+| --- | --- |
+| ![Processor page: Terminal uses 32 percent, most of it in the C++ compiler it started](assets/panel-cpu.png) | ![Light theme: a red Hot 88 °C mark and the time spent above the limit](assets/panel-hot-light.png) |
+
+| Memory | Disks |
+| --- | --- |
+| ![Memory page: apps by memory, then Windows and shared memory](assets/panel-memory.png) | ![Disk page: free space and activity of every disk, and its temperature if the disk reports one](assets/panel-disk.png) |
 
 Unavailable readings stay visible as `--`. A graph leaves a gap when there is
 no valid sample.
@@ -122,11 +139,11 @@ does not determine the layout.
 
 | Compact, two rows | Compact, one row |
 | --- | --- |
-| ![Compact two-row layout with CPU and GPU temperatures and RAM and VRAM percentages](assets/widget-adaptive-two-rows.png) | ![Compact single-row layout on a low taskbar](assets/widget-adaptive-one-row.png) |
+| ![Compact two-row layout with CPU and GPU temperatures and RAM and VRAM percentages](assets/widget-adaptive-two-rows.png) | ![Compact single-row layout on a low taskbar](assets/widget-one-row.png) |
 
 | Compact two rows in the light theme | Compact one row in the light theme |
 | --- | --- |
-| ![Light-theme compact two-row layout](assets/widget-adaptive-two-rows-light.png) | ![Light-theme compact single-row layout](assets/widget-adaptive-one-row-light.png) |
+| ![Light-theme compact two-row layout](assets/widget-adaptive-two-rows-light.png) | ![Light-theme compact single-row layout](assets/widget-one-row-light.png) |
 
 The compact examples above use 30- and 20-logical-pixel taskbar heights. These
 are example dimensions, not fixed switching thresholds. The single row needs
@@ -176,7 +193,8 @@ Compact two-row readings with temperatures disabled:
 ## Moving and saved positions
 
 Move mode is disabled by default. Set **Move widget hotkey** to an unused
-combination in settings, then press it to enter move mode. Grab the widget with
+combination in settings, then press it to enter move mode. **Move** in the
+[details panel](#details-panel) needs no hotkey. Grab the widget with
 the hand cursor and drag it where you need it. The readings and graphs keep
 updating while you move.
 The original widget is hidden during editing and returns when you cancel.
@@ -229,14 +247,20 @@ to the taskbar. With **Show on all monitors**, the panel opens at the copy you
 clicked, and only one panel is open at a time.
 
 On the left are the processor, memory, disk and GPU with their temperatures and
-last minute. Choose one to see its graph and the apps that use it. An app
-includes everything it started; click it to see its parts. The last row holds
-the remaining apps, so CPU and memory rows add up to the total. GPU rows can
-exceed it: the total is the busiest part of the GPU, and apps may use different
-parts. The order changes every five seconds and stays still while you point at
-the list or have an app open.
-**Task Manager** opens the Windows tool, **Move** starts move mode.
-Up, Down and Tab move through the panel, Enter opens an app.
+last minute. Choose one to see its graph and what uses it:
+
+- **CPU** and **Memory** list the apps. An app includes the helper programs it
+  started; a different program with its own window or tray icon usually has its
+  own row. Click an app to see its parts. The row below the list holds the
+  remaining apps. On the memory page **Windows and shared memory** holds what
+  belongs to no single app. So the rows of both pages add up to the total.
+- **GPU** lists the apps that use the graphics card. Their rows can exceed the
+  total: it is the busiest part of the GPU, and apps may use different parts.
+- **Disk** lists the drives with their free space, temperature and activity.
+
+The order changes every five seconds and stays still while you point at the list
+or have an app open. **Task Manager** opens the Windows tool, **Move** starts
+move mode. Up, Down and Tab move through the panel, Enter opens an app.
 
 While the setting is on, the CPU number in the widget changes its meaning too:
 it is the share of time the processor is busy, because only then do the apps add
@@ -250,6 +274,8 @@ What the panel cannot know:
   grows from the right edge after opening.
 - Windows shows the exact disk speed of each app only to an administrator. The
   panel names an app only when the disk is busy and one app clearly leads.
+- Only NVMe drives tell their temperature without an administrator. Other disks
+  show **none**.
 - A missing reading is shown as `-`, **none** or **Sensor not found**, never as
   zero. The temperature of a disk comes from the drive itself, the others from
   the sources described below.
@@ -511,7 +537,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Left offset** | Preferred horizontal position before dragging. Nonnegative logical pixels; default: 10. |
 | **Taskbar monitor** | Initial display, range 1-32. Monitor 1 is primary; the rest follow their position in the virtual desktop and may differ from Windows numbering. |
 | **Show on all monitors** | Off by default. Adds a read-only copy of the widget to every other monitor's taskbar. Each copy uses its own taskbar theme and responds to layout changes independently of metric sampling, including on other UI threads. Copies use that monitor's saved position or Left offset and never reserve space before Start. |
-| **Move widget hotkey** | Disabled by default. Set an unused combination to enable moving. |
+| **Move widget hotkey** | Disabled by default. Set an unused combination to enter move mode. **Move** in the details panel works without it. |
 | **Open the details panel by clicking the widget** | Off by default. A click shows which apps load the PC. While it is on, CPU usage is the share of time the processor is busy. |
 | **Reserve space before the Start button** | Allows the button group to shift when a safe reservation fits. Off by default. |
 | **Reserved space gap** | Gap after a reservation. Range: 0-100 logical pixels; default: 8; effective minimum: 6. |
@@ -616,6 +642,7 @@ python .\tests\validate-source.py
 .\build.ps1
 .\build.ps1 -Architecture aarch64 -OutputDirectory .\build-arm64
 .\tests\run-metrics-smoke.ps1
+.\tests\run-panel-smoke.ps1
 .\tests\run-regression.ps1
 .\tests\run-ui-smoke.ps1
 ```
@@ -659,13 +686,20 @@ changing its layout or position. Its PNGs are written to
 renders retain maximum test values, including 200°C and 1024 GiB; they are not
 used in the screenshot gallery.
 
-The same test opens the details panel with synthetic apps. It checks updates in
+The panel smoke test reads the programs and drives of this computer for about a
+minute and prints totals and refresh times.
+
+The XAML smoke test also opens the details panel with synthetic apps. It checks updates in
 place, sorting, keyboard use, both languages, themes and settings changes, a
 second taskbar, and that nothing is left after 20 removals with the panel open.
 The panel's window is kept off the screen and Task Manager is not started.
 `.\tests\run-ui-smoke.ps1 -LivePanel <folder>` shows real apps in the panel
 instead, checks that the shown rows add up to the shown totals, and saves
 pictures to that folder.
+`.\tests\run-ui-smoke.ps1 -PanelPictures <folder>` draws the panel's pictures and
+the recording on this page. They show the real panel with made-up apps, so no
+program of your computer gets into them. Give a changed picture a new file name:
+the Windhawk catalog keeps the first file it sees at an address.
 
 These isolated checks do not inject Explorer, change desktop DPI or prove a
 physical move between monitors with different taskbar heights.

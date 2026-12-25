@@ -43,8 +43,9 @@ machine's Windows counters and adapters. The panel smoke test reads its process
 list and drives for about a minute and prints totals and refresh times; with
 `-Arguments --apps` it also prints the names of running programs.
 `.\tests\run-ui-smoke.ps1 -LivePanel <folder>` shows that data in the panel and
-saves pictures of it. Check both before sharing them. None of them proves
-behavior in a live Explorer session or on different hardware. For taskbar
+saves pictures of it. Check both before sharing them. For the README use
+`-PanelPictures <folder>`, which draws the panel with made-up apps. None of them
+proves behavior in a live Explorer session or on different hardware. For taskbar
 changes, also check the affected flow in Explorer and record Windows build,
 taskbar setup, monitor DPI and other taskbar mods. Read the
 [verification details](README.md#development-and-verification) before
