@@ -56,6 +56,20 @@ if source.count(copy_property_removal) != 3:
 source = source.replace(
     copy_property_removal, "RemoveCopyPropertyForTest(window, kCopyProperty);"
 )
+# The test has a desktop of its own; the programs of a live run are on the usual one.
+inject(
+    "void PanelSampler::MarkWindows() {\n"
+    "    // Nothing in the callback can throw into Windows.\n"
+    "    EnumWindows(",
+    "BOOL EnumAppWindowsForTest(WNDENUMPROC callback, LPARAM parameter) {\n"
+    "    HDESK desktop = OpenDesktopW(L\"Default\", 0, FALSE, DESKTOP_READOBJECTS | DESKTOP_ENUMERATE);\n"
+    "    BOOL result = desktop && EnumDesktopWindows(desktop, callback, parameter);\n"
+    "    if (desktop) CloseDesktop(desktop);\n"
+    "    return result;\n"
+    "}\n"
+    "void PanelSampler::MarkWindows() {\n"
+    "    EnumAppWindowsForTest(",
+)
 # The panel reads synthetic data, unless the run is a live one, and never starts
 # another program.
 start = source.index("// ===================== Details panel ===")

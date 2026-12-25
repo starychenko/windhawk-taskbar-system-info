@@ -572,6 +572,15 @@ void CheckDeepTaskbarButton(
 #include "details-panel-live.inc.cpp"
 
 int wmain(int argc, wchar_t** argv) {
+    // An opened panel activates its window, so this must not run where a person
+    // works: run-ui-smoke.ps1 starts it on a desktop of its own.
+    BOOL inUse = TRUE;
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &inUse,
+                              sizeof(inUse), nullptr);
+    if (inUse) {
+        std::cerr << "Start this test with run-ui-smoke.ps1\n";
+        return 2;
+    }
     std::wcout << std::unitbuf;
     bool live = argc == 3 && !wcscmp(argv[2], L"--live-panel");
     if (argc != 2 && !live) return 2;

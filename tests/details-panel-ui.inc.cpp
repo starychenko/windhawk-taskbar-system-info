@@ -9,8 +9,7 @@ void PanelCheck(bool condition, const char* what) {
     if (!condition) throw std::runtime_error(std::string("Details panel: ") + what);
 }
 
-// The popup is a real top-level window. Cloaking it as soon as it exists keeps
-// the test off the screen; it never takes the focus either.
+// The popup is a real top-level window, cloaked as soon as it exists.
 LRESULT CALLBACK CloakPanelPopup(int code, WPARAM window, LPARAM value) {
     if (code == HCBT_CREATEWND) {
         BOOL cloak = TRUE;
@@ -278,7 +277,6 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                         HWND window, HWND child, const std::wstring& folder) {
     HHOOK cloak = SetWindowsHookExW(WH_CBT, CloakPanelPopup, nullptr, GetCurrentThreadId());
     PanelCheck(cloak, "the popup cannot be kept off the screen");
-    HWND foreground = GetForegroundWindow();
     PanelFixture fixture;
     fixture.Attach(island, child);
     auto& root = fixture.root;
