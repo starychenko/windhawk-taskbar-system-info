@@ -53,6 +53,7 @@ void SecondaryPreferenceChecks(SecondaryWidget& copy, Grid root,
         settings->temperatureSource = temperatures ? TemperatureSource::Auto : TemperatureSource::Disabled;
         settings->showCpuGraph = (graphs & 1) != 0; settings->showGpuGraph = (graphs & 2) != 0;
         copy.settings = settings;
+        copy.styled = false; // as after a real settings change
         for (double width : {1800., 320., 1800.}) {
             root.Width(width);
             root.Measure(Size{static_cast<float>(width), 48});
