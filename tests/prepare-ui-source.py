@@ -56,6 +56,41 @@ if source.count(copy_property_removal) != 3:
 source = source.replace(
     copy_property_removal, "RemoveCopyPropertyForTest(window, kCopyProperty);"
 )
+# The panel reads synthetic data and never starts another program.
+start = source.index("// ===================== Details panel ===")
+end = source.index("// =================== End of details panel ===")
+panel = source[start:end]
+contract_end = "// ----- Panel data contract (end)"
+head, body = panel.split(contract_end) if contract_end in panel else ("", panel)
+for anchor, replacement in {
+    "LatestPanelData()": "panelTest::Latest()",
+    "PanelTotalsHistory()": "panelTest::totals",
+    "StartPanelSampler()": "panelTest::Start()",
+    "StopPanelSampler()": "panelTest::Stop()",
+    "return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_UKRAINIAN;":
+        "return panelTest::ukrainian;",
+    "wchar_t text[8]{};":
+        "return panelTest::ukrainian ? L\",\" : L\".\";\n    wchar_t text[8]{};",
+    "ShellExecuteExW(&info)": "++panelTest::launches",
+    "(contrast.dwFlags & HCF_HIGHCONTRASTON);":
+        "(panelTest::contrast || (contrast.dwFlags & HCF_HIGHCONTRASTON));",
+}.items():
+    if anchor not in body:
+        raise RuntimeError(f"Panel test anchor changed: {anchor}")
+    body = body.replace(anchor, replacement)
+hooks = """namespace panelTest {
+std::shared_ptr<const PanelData> data;
+std::vector<PanelTotals> totals;
+bool ukrainian = false, contrast = false, running = false;
+int starts = 0, launches = 0;
+std::shared_ptr<const PanelData> Latest() { return data; }
+bool Start() { ++starts; return running = true; }
+void Stop() { running = false; }
+}  // namespace panelTest
+"""
+marker = contract_end if head else ""
+source = source[:start] + head + marker + body.replace(
+    "// ----- Panel text", hooks + "// ----- Panel text", 1) + source[end:]
 output = ROOT / "build-ui-smoke" / "instrumented-mod.wh.cpp"
 output.parent.mkdir(parents=True, exist_ok=True)
 output.write_text(source, encoding="utf-8", newline="\n")

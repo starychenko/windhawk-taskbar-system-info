@@ -568,6 +568,8 @@ void CheckDeepTaskbarButton(
     std::wcout << L"PASS: deeply nested renamed taskbar button is mapped as occupied\n";
 }
 
+#include "details-panel-ui.inc.cpp"
+
 int wmain(int argc, wchar_t** argv) {
     std::wcout << std::unitbuf;
     if (argc != 2) return 2;
@@ -610,6 +612,7 @@ int wmain(int argc, wchar_t** argv) {
         check_hresult(native->get_WindowHandle(&child));
         SetWindowPos(child, nullptr, 0, 0, 520, 64, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         CheckDeepTaskbarButton(island);
+        DetailsPanelChecks(island, window, child, argv[1]);
         Grid frame;
         Grid root;
         root.Name(L"RootGrid");
