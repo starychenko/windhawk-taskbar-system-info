@@ -6902,9 +6902,12 @@ struct PanelProcessorTimes {
     double total = 0, idle = 0, interrupts = 0;
 };
 
+// The opening that the app reader works for; 0 while no panel is open.
+std::atomic<uint32_t> g_panelRun{0};
+
 class PanelSampler {
   public:
-    PanelSampler();
+    explicit PanelSampler(uint32_t run = 0);
     PanelData Describe() const;
     // Null when a stop was requested or Windows refused the process list.
     std::optional<PanelData> Refresh(SampleTime at);
@@ -6936,6 +6939,7 @@ class PanelSampler {
     void MeasureDiskWork(bool busy);
     void MarkWindows();
 
+    const uint32_t run_;
     // The classes are numbers because the headers don't know all of them.
     NTSTATUS(NTAPI* querySystem_)(ULONG, void*, ULONG, ULONG*) = nullptr;
     NTSTATUS(NTAPI* queryProcess_)(HANDLE, ULONG, void*, ULONG, ULONG*) =
@@ -6956,12 +6960,13 @@ class PanelSampler {
         histories_;
 };
 
-std::mutex g_panelSamplerMutex;
-std::atomic<bool> g_stopPanelSampler{false};
-HANDLE g_panelSamplerStopEvent = nullptr;
+std::mutex g_panelSamplerMutex;  // Guards the next four.
+HANDLE g_panelSamplerWakeEvent = nullptr;
 [[clang::no_destroy]] std::optional<std::thread> g_panelSampler;
+bool g_panelSamplerDone = false;  // The thread is on its way out.
+uint32_t g_lastPanelRun = 0;
 
-PanelSampler::PanelSampler() {
+PanelSampler::PanelSampler(uint32_t run) : run_(run) {
     if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
         querySystem_ = reinterpret_cast<decltype(querySystem_)>(
             GetProcAddress(ntdll, "NtQuerySystemInformation"));
@@ -7255,9 +7260,11 @@ std::wstring PanelSampler::ReadAppName(HANDLE process) {
     if (added) {
         try {
             using namespace winrt::Windows::ApplicationModel;
-            // Not cached in the module, which can be unloaded.
+            // By name, because the other form keeps the object, which is no
+            // longer valid when this thread leaves its apartment.
             entry->second =
-                winrt::get_activation_factory<AppInfo, IAppInfoStatics>()
+                winrt::get_activation_factory<IAppInfoStatics>(
+                    winrt::name_of<AppInfo>())
                     .GetFromAppUserModelId(id)
                     .DisplayInfo()
                     .DisplayName();
@@ -7345,7 +7352,7 @@ uint32_t PanelSampler::ReadConsoleHost(HANDLE process) const {
                : 0;
 }
 
-// False when it was interrupted by a stop.
+// False when the panel was closed in the meantime.
 bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
     std::unordered_map<uint32_t, const SYSTEM_PROCESS_INFORMATION*> byPid;
     std::vector<const SYSTEM_PROCESS_INFORMATION*> fresh;
@@ -7423,7 +7430,7 @@ bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
         return a->CreateTime.QuadPart < b->CreateTime.QuadPart;
     });
     for (const auto* row : fresh) {
-        if (g_stopPanelSampler) {
+        if (g_panelRun != run_) {
             return false;
         }
         auto process = DescribeProcess(*row);
@@ -7547,10 +7554,12 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     return data;
 }
 
-void PublishPanelData(PanelData data) {
+void PublishPanelData(uint32_t run, PanelData data) {
     auto published = std::make_shared<const PanelData>(std::move(data));
     std::lock_guard lock(g_panelMutex);
-    g_panelData = std::move(published);
+    if (g_panelRun == run) {
+        g_panelData = std::move(published);
+    }
 }
 
 // Just after a metrics sample, so that both describe the same second.
@@ -7571,7 +7580,7 @@ SampleTime NextPanelRefresh(SampleTime started,
         std::chrono::seconds(1));
 }
 
-void RunPanelSampler() {
+void RunPanelSampler(uint32_t run) {
     struct Apartment {
         bool ready = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         ~Apartment() {
@@ -7580,14 +7589,17 @@ void RunPanelSampler() {
             }
         }
     } apartment;
-    auto sampler = std::make_unique<PanelSampler>();
-    PublishPanelData(sampler->Describe());
+    auto sampler = std::make_unique<PanelSampler>(run);
+    PublishPanelData(run, sampler->Describe());
     // The first refresh reads the names of all programs and doesn't count.
     int slowRefreshes = -1;
-    while (!g_stopPanelSampler) {
+    while (true) {
         auto started = SampleTime::clock::now();
         if (auto data = sampler->Refresh(started)) {
-            PublishPanelData(std::move(*data));
+            PublishPanelData(run, std::move(*data));
+        }
+        if (g_panelRun != run) {
+            return;
         }
         auto now = SampleTime::clock::now();
         bool slow = slowRefreshes >= 0 &&
@@ -7600,22 +7612,40 @@ void RunPanelSampler() {
             NextPanelRefresh(started, now,
                              std::chrono::seconds(g_panelPeriod)) -
             now);
-        if (WaitForSingleObject(g_panelSamplerStopEvent,
+        if (WaitForSingleObject(g_panelSamplerWakeEvent,
                                 static_cast<DWORD>(wait.count())) ==
             WAIT_FAILED) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
+        if (g_panelRun != run) {
+            return;
+        }
     }
 }
 
+// Ends soon after the panel closes. If it is still busy when a panel opens
+// again, it carries on with that one.
 void PanelSamplerProc() {
-    while (!g_stopPanelSampler) {
+    while (true) {
         try {
-            RunPanelSampler();
+            uint32_t run = g_panelRun;
+            ResetEvent(g_panelSamplerWakeEvent);
+            if (run != g_panelRun) {
+                continue;
+            }
+            if (run) {
+                RunPanelSampler(run);
+                continue;
+            }
+            std::lock_guard lock(g_panelSamplerMutex);
+            if (!g_panelRun) {
+                g_panelSamplerDone = true;
+                return;
+            }
         } catch (...) {
             // Everything it had is gone; start again with an empty table.
             Wh_Log(L"Reading the apps failed, for example for lack of memory");
-            WaitForSingleObject(g_panelSamplerStopEvent, 2000);
+            WaitForSingleObject(g_panelSamplerWakeEvent, 2000);
         }
     }
 }
@@ -7627,24 +7657,31 @@ bool StartPanelSampler() {
         if (g_unloading) {
             return false;
         }
-        if (g_panelSampler) {
-            return true;
+        if (g_panelSampler && g_panelSamplerDone) {
+            g_panelSampler->join();
+            g_panelSampler.reset();
         }
-        g_panelSamplerStopEvent =
-            CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!g_panelSamplerStopEvent) {
-            Wh_Log(L"Creating the panel event failed: %u", GetLastError());
-            return false;
+        if (!g_panelSamplerWakeEvent) {
+            g_panelSamplerWakeEvent =
+                CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!g_panelSamplerWakeEvent) {
+                Wh_Log(L"Creating the panel event failed: %u", GetLastError());
+                return false;
+            }
         }
-        g_stopPanelSampler = false;
-        g_panelPeriod = 1;
-        try {
-            g_panelSampler.emplace(PanelSamplerProc);
-        } catch (...) {
-            CloseHandle(g_panelSamplerStopEvent);
-            g_panelSamplerStopEvent = nullptr;
-            Wh_Log(L"Starting the panel thread failed");
-            return false;
+        if (!g_panelRun) {
+            g_panelPeriod = 1;
+            g_panelRun = ++g_lastPanelRun;
+        }
+        if (!g_panelSampler) {
+            g_panelSamplerDone = false;
+            try {
+                g_panelSampler.emplace(PanelSamplerProc);
+            } catch (...) {
+                g_panelRun = 0;
+                Wh_Log(L"Starting the panel thread failed");
+                return false;
+            }
         }
         g_panelOpen = true;
     }
@@ -7652,26 +7689,43 @@ bool StartPanelSampler() {
     return true;
 }
 
-// Called when the panel closes and before the mod is unloaded.
+// Called when the panel closes, on the thread of the taskbar. It doesn't wait
+// either: the thread can be reading a file on a drive that has to wake up.
 void StopPanelSampler() {
     std::lock_guard lock(g_panelSamplerMutex);
     g_panelOpen = false;
-    if (g_panelSampler) {
-        g_stopPanelSampler = true;
-        SetEvent(g_panelSamplerStopEvent);
-        // One step takes milliseconds, unless a file is on a drive that has to
-        // wake up first.
-        HANDLE thread = g_panelSampler->native_handle();
-        while (WaitForSingleObject(thread, 300) == WAIT_TIMEOUT) {
-            CancelSynchronousIo(thread);
-        }
-        g_panelSampler->join();
-        g_panelSampler.reset();
-        CloseHandle(g_panelSamplerStopEvent);
-        g_panelSamplerStopEvent = nullptr;
+    g_panelRun = 0;
+    if (g_panelSamplerWakeEvent) {
+        SetEvent(g_panelSamplerWakeEvent);
     }
     std::lock_guard dataLock(g_panelMutex);
     g_panelData.reset();
+}
+
+// Not on the thread of the taskbar.
+void JoinPanelThread(std::thread& thread) {
+    while (WaitForSingleObject(thread.native_handle(), 100) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(thread.native_handle());
+    }
+    thread.join();
+}
+
+// Called before the mod is unloaded, when nothing can start the thread again.
+void JoinPanelSampler() {
+    StopPanelSampler();
+    std::optional<std::thread> thread;
+    {
+        std::lock_guard lock(g_panelSamplerMutex);
+        thread.swap(g_panelSampler);
+    }
+    if (thread) {
+        JoinPanelThread(*thread);
+    }
+    std::lock_guard lock(g_panelSamplerMutex);
+    if (g_panelSamplerWakeEvent) {
+        CloseHandle(g_panelSamplerWakeEvent);
+        g_panelSamplerWakeEvent = nullptr;
+    }
 }
 
 std::shared_ptr<const PanelData> LatestPanelData() {
@@ -14399,14 +14453,20 @@ struct PanelResource {
     XamlPath area{nullptr}, line{nullptr};
     std::wstring narrator;
 };
-// Icons are read by one short-lived thread, joined when the panel closes.
+// Icons are read by one short-lived thread. Closing the panel only tells it to
+// stop, because a file can be on a drive that has to wake up; it is joined once
+// it is done or before the mod is unloaded.
 struct PanelIconJob {
     std::vector<std::wstring> paths;
     int size = 16;
     std::vector<std::vector<uint32_t>> pixels;  // Premultiplied; empty = none.
     std::atomic<bool> stop{false}, done{false};
     std::thread thread;
+    std::unique_ptr<PanelIconJob> next;
 };
+std::mutex g_oldPanelIconsMutex;
+// Unfinished jobs of panels that are gone.
+[[clang::no_destroy]] std::unique_ptr<PanelIconJob> g_oldPanelIcons;
 
 struct WidgetPanel {
     HWND window = nullptr;  // Null for the main widget: its taskbar can change.
@@ -14638,34 +14698,49 @@ std::vector<uint32_t> ReadPanelIcon(const std::wstring& path, int size) {
     }
     return result;
 }
-void StopPanelIcons(WidgetPanel& p) {
-    if (!p.iconJob)
-        return;
-    p.iconJob->stop = true;
-    if (p.iconJob->thread.joinable()) {
-        // Milliseconds, unless the file is on a disk that has to wake up.
-        HANDLE thread = p.iconJob->thread.native_handle();
-        while (WaitForSingleObject(thread, 100) == WAIT_TIMEOUT)
-            CancelSynchronousIo(thread);
-        p.iconJob->thread.join();
+// The panel is about to be deleted. Older jobs that are done by now go, too.
+void LeavePanelIcons(WidgetPanel& p) {
+    std::lock_guard lock(g_oldPanelIconsMutex);
+    if (p.iconJob) {
+        p.iconJob->next = std::move(g_oldPanelIcons);
+        g_oldPanelIcons = std::move(p.iconJob);
     }
-    p.iconJob.reset();
+    for (auto* job = &g_oldPanelIcons; *job;) {
+        if ((*job)->done) {
+            (*job)->thread.join();
+            *job = std::move((*job)->next);
+        } else {
+            job = &(*job)->next;
+        }
+    }
+}
+// Called while the mod is unloaded, not on the thread of the taskbar.
+void JoinPanelIcons() {
+    std::unique_ptr<PanelIconJob> job;
+    {
+        std::lock_guard lock(g_oldPanelIconsMutex);
+        job = std::move(g_oldPanelIcons);
+    }
+    for (; job; job = std::move(job->next))
+        JoinPanelThread(job->thread);
 }
 void UpdatePanelIcons(WidgetPanel& p) {
+    int size = static_cast<int>(std::lround(16 * p.iconScale));
     if (p.iconJob && p.iconJob->done) {
-        auto& job = *p.iconJob;
-        for (size_t i = 0; i < job.pixels.size(); ++i) {
+        auto job = std::move(p.iconJob);
+        job->thread.join();
+        // One that a closed panel left can have another size.
+        for (size_t i = 0; job->size == size && i < job->pixels.size(); ++i) {
             ImageSource source{nullptr};
-            if (!job.pixels[i].empty()) {
-                Imaging::WriteableBitmap bitmap(job.size, job.size);
-                std::memcpy(bitmap.PixelBuffer().data(), job.pixels[i].data(),
-                            job.pixels[i].size() * sizeof(uint32_t));
+            if (!job->pixels[i].empty()) {
+                Imaging::WriteableBitmap bitmap(size, size);
+                std::memcpy(bitmap.PixelBuffer().data(), job->pixels[i].data(),
+                            job->pixels[i].size() * sizeof(uint32_t));
                 bitmap.Invalidate();
                 source = bitmap;
             }
-            p.icons.insert_or_assign(job.paths[i], source);
+            p.icons.insert_or_assign(job->paths[i], source);
         }
-        StopPanelIcons(p);
         p.renderedAt = {};  // Show them on the next tick.
     }
     if (p.iconJob)
@@ -14687,7 +14762,7 @@ void UpdatePanelIcons(WidgetPanel& p) {
         return;
     auto job = std::make_unique<PanelIconJob>();
     job->paths = std::move(missing);
-    job->size = static_cast<int>(std::lround(16 * p.iconScale));
+    job->size = size;
     job->thread = std::thread([job = job.get()] {
         PanelGuard(L"reading icons", [&] {
             for (const auto& path : job->paths) {
@@ -15693,14 +15768,16 @@ std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name) {
     return row;
 }
 
-// Stops everything that runs only while the panel is open. Safe to repeat.
+// Stops everything that runs only while the panel is open. Waits for nothing,
+// because the taskbar would wait too. Safe to repeat.
 void EndPanel(WidgetPanel& p) {
     if (!p.open)
         return;
     p.open = false;
     p.pointerOver = false;
     p.closedAt = SampleTime::clock::now();
-    StopPanelIcons(p);
+    if (p.iconJob)
+        p.iconJob->stop = true;
     {
         std::lock_guard lock(g_openPanelMutex);
         if (g_openPanel == &p) {
@@ -16093,6 +16170,7 @@ bool DetachPanel(WidgetPanel*& panel) {
         if (p.host.Children().IndexOf(p.button, index))
             p.host.Children().RemoveAt(index);
     });
+    LeavePanelIcons(p);
     delete panel;
     panel = nullptr;
     return true;
@@ -16599,11 +16677,12 @@ void Wh_ModBeforeUninit() {
     g_unloading = true;
     CancelMoveEditor();
     StopPlacementRetryWorker();
-    StopPanelSampler();
+    JoinPanelSampler();
     StopMetricsWorker();
 
     bool primaryRemoved = TearDownTaskbarUi();
     bool copiesRemoved = RemoveAllWidgetCopies();
+    JoinPanelIcons();
     g_uiTornDown = primaryRemoved && copiesRemoved;
     if (g_uiTornDown) StopFontGraphics();
     if (!g_uiTornDown) {
@@ -16617,6 +16696,7 @@ void Wh_ModUninit() {
     if (!g_uiTornDown) {
         bool primaryRemoved = TearDownTaskbarUi();
         bool copiesRemoved = RemoveAllWidgetCopies();
+        JoinPanelIcons();
         g_uiTornDown = primaryRemoved && copiesRemoved;
         if (!g_uiTornDown) {
             Wh_Log(L"Taskbar UI teardown retry failed");
