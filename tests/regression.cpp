@@ -10,7 +10,11 @@ void (*mutateTablePublication)() = nullptr;
 // peak can only be lower.
 std::atomic<bool> observeAllocatedBytes{false};
 std::atomic<size_t> allocatedBytes{0};
+// Larger requests fail, except on the threads that belong to the tests.
+std::atomic<size_t> largestAllocation{SIZE_MAX};
+thread_local bool testThread = false;
 void* operator new(size_t size) {
+    if (size > largestAllocation && !testThread) throw std::bad_alloc();
     if (observeAllocatedBytes) allocatedBytes += size;
     if (failNextAllocation) {
         failNextAllocation = false;
@@ -1720,6 +1724,7 @@ void PlacementRetryReport() {
 } // namespace
 
 int main() {
+    testThread = true;
     try {
         PlacementClassOwnership();
         std::cout << "PASS: native window class collision refusal and ownership retries\n";

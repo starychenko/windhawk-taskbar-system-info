@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 #include <windhawk_api.h>
 
@@ -160,7 +161,10 @@ inline void Log(PCWSTR message, ...) {
     _vsnwprintf(text, std::size(text) - 1, message, arguments);
     va_end(arguments);
     std::lock_guard lock(retryMutex);
+    // The real log function takes no memory from the module.
+    bool outside = std::exchange(testThread, true);
     logLines.push_back(text);
+    testThread = outside;
     if (wcsncmp(text, prefix, wcslen(prefix)) == 0) {
         announcedRetries.push_back(wcstoul(text + wcslen(prefix), nullptr, 10));
     }

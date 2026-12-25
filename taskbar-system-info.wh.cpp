@@ -3474,6 +3474,7 @@ enum class LhmStatus {
     Connected,
     Cancelled,
     WorkerFailed,
+    RequestFailed,
     Unreachable,
     TimedOut,
     AuthenticationRequired,
@@ -3672,7 +3673,12 @@ void LogLhmState(const LhmLogState& state, int port) {
                        : L"");
             break;
         case LhmStatus::WorkerFailed:
-            Wh_Log(L"LibreHardwareMonitor thread could not be started");
+            Wh_Log(L"LibreHardwareMonitor: the thread that reads it could not "
+                   L"run");
+            break;
+        case LhmStatus::RequestFailed:
+            Wh_Log(L"LibreHardwareMonitor: a request failed inside the mod, "
+                   L"for example for lack of memory");
             break;
         case LhmStatus::Unreachable:
             Wh_Log(L"LibreHardwareMonitor: nothing answers on 127.0.0.1:%d; "
@@ -3704,7 +3710,7 @@ void LogLhmState(const LhmLogState& state, int port) {
 }
 
 struct LhmAttempt {
-    LhmStatus status = LhmStatus::Unreachable;
+    LhmStatus status = LhmStatus::RequestFailed;
     int httpStatus = 0;
     LhmSelection selection{};
 };
@@ -3751,7 +3757,6 @@ void RunLhmWorker() {
     unsigned failures = 0;
     SampleTime nextRequest{};
     for (;;) {
-        LhmRequest request;
         std::chrono::seconds interval;
         SampleTime idleAt;
         auto now = SampleTime::clock::now();
@@ -3766,7 +3771,6 @@ void RunLhmWorker() {
                 failures = 0;
                 nextRequest = {};
             }
-            request = g_lhm.request;
             interval = g_lhm.interval;
         }
         if (now < nextRequest) {
@@ -3777,9 +3781,22 @@ void RunLhmWorker() {
             continue;
         }
 
+        // Only this block allocates memory. Running out of it is one more
+        // failed attempt, with the same pause and a single log line.
         LhmAttempt attempt;
-        if (winsock.ready) {
-            attempt = RequestLhmTemperatures(request);
+        int port = 0;
+        try {
+            LhmRequest request;
+            {
+                std::lock_guard lock(g_lhm.mutex);
+                request = g_lhm.request;
+            }
+            port = request.port;
+            if (winsock.ready) {
+                attempt = RequestLhmTemperatures(request);
+            }
+        } catch (...) {
+            attempt = {};
         }
         if (attempt.status == LhmStatus::Cancelled) {
             continue;
@@ -3799,7 +3816,7 @@ void RunLhmWorker() {
         bool connected = attempt.status == LhmStatus::Connected;
         LogLhmState({attempt.status, attempt.httpStatus,
                      connected && !selection.cpu, selection.gpuAmbiguous},
-                    request.port);
+                    port);
         failures = useful ? 0 : failures + 1;
         nextRequest = now + (useful ? interval : LhmRetryDelay(failures));
     }
@@ -3810,7 +3827,7 @@ void LhmWorkerProc() {
         RunLhmWorker();
     } catch (...) {
         // The next sample starts a new thread if it is still needed.
-        Wh_Log(L"LibreHardwareMonitor thread stopped on an error");
+        LogLhmState({LhmStatus::WorkerFailed}, 0);
     }
 }
 
