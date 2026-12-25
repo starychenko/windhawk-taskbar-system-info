@@ -4356,7 +4356,7 @@ void UpdateSparkline(XamlPath graph,
 template <typename F>
 FrameworkElement FindChildRecursive(FrameworkElement element,
                                     F callback,
-                                    int depth = 16) {
+                                    int depth = 32) {
     if (!element || depth <= 0) {
         return nullptr;
     }
@@ -5439,6 +5439,20 @@ WidgetPlacement ResolveWidgetPlacement(const ModSettings& settings,
 bool IsTaskbarObstacle(FrameworkElement element) {
     auto name = element.Name();
     auto type = winrt::get_class_name(element);
+    std::wstring_view typeView(type);
+
+    // Windows 11 26H2 (build 26300) moved Taskbar.View.dll into the
+    // MicrosoftWindows.Client.Core package (version 2610.27000) and renamed
+    // several controls. Hard-coded names such as Taskbar.StartButton,
+    // Taskbar.TaskViewButton and SystemTray.CopilotIcon no longer exist.
+    // Recognize any renamed Taskbar button by class name so obstacle
+    // recursion still stops at the button hit area instead of walking deeper
+    // into the visual tree, which can exhaust the recursion budget and leave
+    // taskbar geometry incomplete (and the widget collapsed).
+    bool buttonLikeClass =
+        typeView.starts_with(L"Taskbar.") &&
+        typeView.find(L"Button") != std::wstring_view::npos;
+
     return name == L"SystemTrayFrame" ||
            type == L"SystemTray.SystemTrayFrame" ||
            type == L"Taskbar.StartButton" ||
@@ -5450,6 +5464,7 @@ bool IsTaskbarObstacle(FrameworkElement element) {
            type == L"Taskbar.OverflowToggleButton" ||
            type == L"Taskbar.AugmentedEntryPointButton" ||
            type == L"SystemTray.CopilotIcon" ||
+           buttonLikeClass ||
            element.try_as<Controls::Primitives::ButtonBase>() != nullptr;
 }
 struct CachedTaskbarElement {
@@ -5477,7 +5492,7 @@ void CollectTaskbarObstacles(FrameworkElement element,
                              FrameworkElement repeater,
                              bool movable,
                              TaskbarGeometryCache& cache,
-                             int depth = 32) {
+                             int depth = 64) {
     if (depth <= 0) {
         cache.complete = false;
         return;
@@ -7564,9 +7579,18 @@ FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {
         return nullptr;
     }
     auto content = xamlRoot.Content().try_as<FrameworkElement>();
-    return FindChildRecursive(content, [](FrameworkElement child) {
+    if (!content) {
+        return nullptr;
+    }
+    auto isTaskbarFrame = [](FrameworkElement child) {
         return winrt::get_class_name(child) == L"Taskbar.TaskbarFrame";
-    });
+    };
+    // Windows 11 26H2 returns the TaskbarFrame itself as the XamlRoot content,
+    // while older builds wrap it in a container element.
+    if (isTaskbarFrame(content)) {
+        return content;
+    }
+    return FindChildRecursive(content, isTaskbarFrame);
 }
 
 // Each controller is stored on its native window and used only by that window's
