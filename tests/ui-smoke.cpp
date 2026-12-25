@@ -570,6 +570,7 @@ void CheckDeepTaskbarButton(
 
 #include "details-panel-ui.inc.cpp"
 #include "details-panel-live.inc.cpp"
+#include "details-panel-docs.inc.cpp"
 
 int wmain(int argc, wchar_t** argv) {
     // An opened panel activates its window, so this must not run where a person
@@ -583,7 +584,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::wcout << std::unitbuf;
     bool live = argc == 3 && !wcscmp(argv[2], L"--live-panel");
-    if (argc != 2 && !live) return 2;
+    bool pictures = argc == 3 && !wcscmp(argv[2], L"--panel-pictures");
+    if (argc != 2 && !live && !pictures) return 2;
     init_apartment(apartment_type::single_threaded);
     Windows::UI::Xaml::Hosting::WindowsXamlManager manager{nullptr};
     Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island{nullptr};
@@ -624,6 +626,8 @@ int wmain(int argc, wchar_t** argv) {
         SetWindowPos(child, nullptr, 0, 0, 520, 64, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (live) {
             LivePanelChecks(island, child, argv[1]);
+        } else if (pictures) {
+            DocumentPanel(island, child, argv[1]);
         } else {
         CheckDeepTaskbarButton(island);
         DetailsPanelChecks(island, window, child, argv[1]);

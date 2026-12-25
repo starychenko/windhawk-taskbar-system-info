@@ -2,7 +2,9 @@ param(
     [string]$WindhawkRoot = (Join-Path $env:ProgramFiles 'Windhawk'),
     # Only the details panel with real data, for a minute. Its pictures show the
     # programs of this computer, so choose a folder outside the repository.
-    [string]$LivePanel
+    [string]$LivePanel,
+    # Only the README pictures of the details panel, with made-up apps.
+    [string]$PanelPictures
 )
 $ErrorActionPreference = 'Stop'
 & python -B (Join-Path $PSScriptRoot 'prepare-ui-source.py')
@@ -99,7 +101,10 @@ if (-not $success -or -not $ended) { throw 'Embedding manifest failed' }
 $command = "`"$output`" `"$outputDirectory`""
 if ($LivePanel) {
     New-Item -ItemType Directory -Force -Path $LivePanel | Out-Null
-    $command = "`"$output`" `"$((Resolve-Path $LivePanel).Path)`" --live-panel"
+    $command = "`"$output`" `"$((Resolve-Path $LivePanel).Path.TrimEnd('\'))`" --live-panel"
+} elseif ($PanelPictures) {
+    New-Item -ItemType Directory -Force -Path $PanelPictures | Out-Null
+    $command = "`"$output`" `"$((Resolve-Path $PanelPictures).Path.TrimEnd('\'))`" --panel-pictures"
 }
 $pipe = New-Object System.IO.Pipes.AnonymousPipeServerStream ('In', 'Inheritable')
 $test = New-Object TaskbarUiSmokeProcess ($command, $pipe.ClientSafePipeHandle.DangerousGetHandle())
