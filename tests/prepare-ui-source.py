@@ -59,9 +59,7 @@ source = source.replace(
 # The panel reads synthetic data and never starts another program.
 start = source.index("// ===================== Details panel ===")
 end = source.index("// =================== End of details panel ===")
-panel = source[start:end]
-contract_end = "// ----- Panel data contract (end)"
-head, body = panel.split(contract_end) if contract_end in panel else ("", panel)
+body = source[start:end]
 for anchor, replacement in {
     "LatestPanelData()": "panelTest::Latest()",
     "PanelTotalsHistory()": "panelTest::totals",
@@ -88,9 +86,7 @@ bool Start() { ++starts; return running = true; }
 void Stop() { running = false; }
 }  // namespace panelTest
 """
-marker = contract_end if head else ""
-source = source[:start] + head + marker + body.replace(
-    "// ----- Panel text", hooks + "// ----- Panel text", 1) + source[end:]
+source = source[:start] + hooks + body + source[end:]
 output = ROOT / "build-ui-smoke" / "instrumented-mod.wh.cpp"
 output.parent.mkdir(parents=True, exist_ok=True)
 output.write_text(source, encoding="utf-8", newline="\n")

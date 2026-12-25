@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <winioctl.h>
 #include <windhawk_api.h>
 
 namespace fake {
@@ -276,6 +277,53 @@ inline SOCKET WSAAPI OpenSocket(int family, int type, int protocol,
     if (!socketsAllowed) { WSASetLastError(WSAEACCES); return INVALID_SOCKET; }
     return WSASocketW(family, type, protocol, info, group, flags);
 }
+// Drives of the details panel. Every volume is on drive 0, which works a quarter
+// of the time and is an NVMe drive of 41 degrees.
+inline std::atomic<bool> driveStuck{false};
+inline std::atomic<int> driveQuestions{0};
+inline std::atomic<LONGLONG> driveClock{0};
+inline HANDLE driveAnswers = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+inline HANDLE WINAPI OpenFile(LPCWSTR name, DWORD access, DWORD share,
+                              LPSECURITY_ATTRIBUTES security, DWORD disposition,
+                              DWORD flags, HANDLE content) {
+    if (wcsncmp(name, L"\\\\.\\", 4) == 0) name = L"NUL";
+    return CreateFileW(name, access, share, security, disposition, flags, content);
+}
+inline BOOL WINAPI AskDevice(HANDLE, DWORD code, LPVOID input, DWORD, LPVOID output,
+                             DWORD size, LPDWORD returned, LPOVERLAPPED) {
+    *returned = size;
+    if (code == IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS) {
+        *static_cast<VOLUME_DISK_EXTENTS*>(output) = {1, {}};
+        return TRUE;
+    }
+    if (code == IOCTL_DISK_PERFORMANCE) {
+        auto* counters = static_cast<DISK_PERFORMANCE*>(output);
+        LONGLONG seconds = ++driveClock;
+        counters->QueryTime.QuadPart = seconds * 10'000'000;
+        counters->IdleTime.QuadPart = seconds * 7'500'000;
+        counters->BytesRead.QuadPart = seconds * 3 * 1024 * 1024;
+        counters->BytesWritten.QuadPart = seconds * 5 * 1024 * 1024;
+        return TRUE;
+    }
+    auto property = static_cast<STORAGE_PROPERTY_QUERY*>(input)->PropertyId;
+    if (property == StorageDeviceProperty) {
+        auto* device = static_cast<STORAGE_DEVICE_DESCRIPTOR*>(output);
+        device->BusType = BusTypeNvme;
+        device->ProductIdOffset = sizeof(*device);
+        std::strcpy(static_cast<char*>(output) + sizeof(*device), "Test Drive  ");
+        return TRUE;
+    }
+    if (property == StorageDeviceSeekPenaltyProperty) {
+        static_cast<DEVICE_SEEK_PENALTY_DESCRIPTOR*>(output)->IncursSeekPenalty = FALSE;
+        return TRUE;
+    }
+    ++driveQuestions;
+    if (driveStuck) WaitForSingleObject(driveAnswers, INFINITE);
+    auto* log = static_cast<BYTE*>(output) + 8 + sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
+    log[1] = (273 + 41) & 0xFF;
+    log[2] = (273 + 41) >> 8;
+    return TRUE;
+}
 inline std::map<std::wstring, std::wstring> localStorage;
 inline bool localSaveFails = false;
 // Portable Windhawk keeps mod storage in an INI file, which has no line breaks:
@@ -317,6 +365,8 @@ inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
 #define ReleaseMutex fake::Release
 #define CloseHandle fake::CloseHandleChecked
 #define WSASocketW fake::OpenSocket
+#define CreateFileW fake::OpenFile
+#define DeviceIoControl fake::AskDevice
 #define RegOpenKeyExW fake::OpenRegistry
 #define RegCloseKey fake::CloseRegistry
 #define RegQueryValueExW fake::RegistryValue
