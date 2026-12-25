@@ -169,20 +169,21 @@ def main() -> int:
     assert metadata.get("description:uk-UA")
 
     # Windhawk links the mod with the options from its header. The local build
-    # and both test builds of the production source must link the same libraries.
+    # and all test builds of the production source must link the same libraries.
     libraries = re.findall(r"-l\w+", metadata["compilerOptions"])
     assert "-lws2_32" in libraries
     for script_path in (
         BUILD_PATH,
         ROOT / "tests" / "run-regression.ps1",
         ROOT / "tests" / "run-ui-smoke.ps1",
+        ROOT / "tests" / "run-panel-smoke.ps1",
     ):
         script = script_path.read_text(encoding="utf-8")
         for library in libraries:
             assert f"'{library}'" in script, f"{script_path.name} misses {library}"
 
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 37, f"Expected 37 settings, got {len(settings)}"
+    assert len(settings) == 38, f"Expected 38 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -220,6 +221,9 @@ def main() -> int:
 
     show_network = next(item for item in settings if "showNetwork" in item)
     assert show_network["showNetwork"] is False
+
+    details_panel = next(item for item in settings if "detailsPanel" in item)
+    assert details_panel["detailsPanel"] is False
 
     network_unit = next(item for item in settings if "networkUnit" in item)
     assert network_unit["networkUnit"] == "bytes"

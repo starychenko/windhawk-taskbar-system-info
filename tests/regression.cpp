@@ -51,6 +51,8 @@ BOOL KeepPreviewHidden(HWND, int) { return FALSE; }
 #undef ReleaseMutex
 #undef CloseHandle
 #undef WSASocketW
+#undef CreateFileW
+#undef DeviceIoControl
 #undef RegOpenKeyExW
 #undef RegCloseKey
 #undef RegQueryValueExW
@@ -1498,6 +1500,7 @@ void NativeTemperatureRecovery() {
 
 #include "temperature-providers.inc.cpp"
 #include "libre-hardware-monitor.inc.cpp"
+#include "details-panel.inc.cpp"
 
 void PlacementClassOwnership() {
     for (auto name : {kMoveWindowClass, kPlacementWindowClass}) {
@@ -1815,6 +1818,17 @@ int main() {
         std::cout << "PASS: LibreHardwareMonitor worker: demand, freshness, backoff, log and prompt stop\n";
         TemperatureSourceMatrix();
         std::cout << "PASS: every temperature source, Automatic order and the LibreHardwareMonitor port\n";
+        PanelGrouping();
+        PanelNames();
+        std::cout << "PASS: details panel: owners, hard cases and names of the rows\n";
+        PanelLoads();
+        PanelDiskLeader();
+        std::cout << "PASS: details panel: every load adds up to the total\n";
+        PanelTotalsFeed();
+        PanelGpuProcesses();
+        PanelStuckDrive();
+        PanelSamplerLifecycle();
+        std::cout << "PASS: details panel: totals, processor number, GPU per process, silent drive, start and stop\n";
         MoveWindowLifecycle();
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();

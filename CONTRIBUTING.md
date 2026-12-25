@@ -24,6 +24,7 @@ python .\tests\validate-source.py
 .\tests\run-regression.ps1
 .\tests\run-ui-smoke.ps1
 .\tests\run-metrics-smoke.ps1
+.\tests\run-panel-smoke.ps1
 ```
 
 The Python validator uses only the standard library. The build, regression and
@@ -32,14 +33,18 @@ currently expects `C:\Program Files\Windhawk`.
 
 For code changes, run source validation, both builds and regression tests. Run
 the UI smoke test for layout, rendering or move changes, and the metrics smoke
-test for collector changes. For documentation-only changes, check links, commands
-and consistency with the source; native builds are not needed.
+test for collector changes. Run the panel smoke test for changes to the data of
+the details panel. For documentation-only changes, check links, commands and
+consistency with the source; native builds are not needed.
 
 The UI smoke test runs in an isolated host. The metrics smoke test reads the
-local machine's Windows counters and adapters. Neither proves behavior in a live
-Explorer session or on different hardware. For taskbar changes, also check the
-affected flow in Explorer and record Windows build, taskbar setup, monitor DPI
-and other taskbar mods. Read the [verification details](README.md#development-and-verification)
+local machine's Windows counters and adapters. The panel smoke test reads its
+process list and drives for about a minute and prints totals and refresh times;
+with `-Arguments --apps` it also prints the names of running programs, so check
+that output before sharing it. None of them proves behavior in a live Explorer
+session or on different hardware. For taskbar changes, also check the affected
+flow in Explorer and record Windows build, taskbar setup, monitor DPI and other
+taskbar mods. Read the [verification details](README.md#development-and-verification)
 before interpreting results.
 
 ## Pull requests
