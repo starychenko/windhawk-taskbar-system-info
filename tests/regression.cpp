@@ -1630,8 +1630,9 @@ void PlacementRetryReport() {
     // Without the worker only the UI timer retries, with its own backoff.
     ResetPlacementRetryState();
     fake::announcedRetries.clear();
-    for (int i = 0; i < 3; ++i) RecordPlacementFailure(window);
-    Check(fake::announcedRetries == std::vector<DWORD>{1, 2, 4}, "the UI timer backoff is still announced");
+    // Seven failures pass the worker's 30 seconds, so a stale interval shows up.
+    for (int i = 0; i < 7; ++i) RecordPlacementFailure(window);
+    Check(fake::announcedRetries == std::vector<DWORD>{1, 2, 4, 8, 16, 32, 60}, "the UI timer backoff is still announced");
     Check(RemoveTaskbarNotifications(), "detach the notification handler of the hidden taskbar");
     ResetPlacementRetryState();
     g_placementApplyPending = g_placementIsFallback = false;
