@@ -1,5 +1,8 @@
 param(
-    [string]$WindhawkRoot = (Join-Path $env:ProgramFiles 'Windhawk')
+    [string]$WindhawkRoot = (Join-Path $env:ProgramFiles 'Windhawk'),
+    # Only the details panel with real data, for a minute. Its pictures show the
+    # programs of this computer, so choose a folder outside the repository.
+    [string]$LivePanel
 )
 $ErrorActionPreference = 'Stop'
 & python -B (Join-Path $PSScriptRoot 'prepare-ui-source.py')
@@ -45,5 +48,10 @@ $success = [TaskbarUiSmokeManifest]::UpdateResource(
     $update, [IntPtr]24, [IntPtr]1, 0, $manifestBytes, [uint32]$manifestBytes.Length)
 $ended = [TaskbarUiSmokeManifest]::EndUpdateResource($update, -not $success)
 if (-not $success -or -not $ended) { throw 'Embedding manifest failed' }
-& $output $outputDirectory
+if ($LivePanel) {
+    New-Item -ItemType Directory -Force -Path $LivePanel | Out-Null
+    & $output (Resolve-Path $LivePanel).Path '--live-panel'
+} else {
+    & $output $outputDirectory
+}
 if ($LASTEXITCODE -ne 0) { throw "UI smoke failed: $LASTEXITCODE" }

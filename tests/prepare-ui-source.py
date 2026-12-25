@@ -56,13 +56,14 @@ if source.count(copy_property_removal) != 3:
 source = source.replace(
     copy_property_removal, "RemoveCopyPropertyForTest(window, kCopyProperty);"
 )
-# The panel reads synthetic data and never starts another program.
+# The panel reads synthetic data, unless the run is a live one, and never starts
+# another program.
 start = source.index("// ===================== Details panel ===")
 end = source.index("// =================== End of details panel ===")
 body = source[start:end]
 for anchor, replacement in {
     "LatestPanelData()": "panelTest::Latest()",
-    "PanelTotalsHistory()": "panelTest::totals",
+    "PanelTotalsHistory()": "panelTest::Totals()",
     "StartPanelSampler()": "panelTest::Start()",
     "StopPanelSampler()": "panelTest::Stop()",
     "return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_UKRAINIAN;":
@@ -79,11 +80,12 @@ for anchor, replacement in {
 hooks = """namespace panelTest {
 std::shared_ptr<const PanelData> data;
 std::vector<PanelTotals> totals;
-bool ukrainian = false, contrast = false, running = false;
+bool live = false, ukrainian = false, contrast = false, running = false;
 int starts = 0, launches = 0;
-std::shared_ptr<const PanelData> Latest() { return data; }
-bool Start() { ++starts; return running = true; }
-void Stop() { running = false; }
+std::shared_ptr<const PanelData> Latest() { return live ? LatestPanelData() : data; }
+std::vector<PanelTotals> Totals() { return live ? PanelTotalsHistory() : totals; }
+bool Start() { ++starts; return running = !live || StartPanelSampler(); }
+void Stop() { running = false; if (live) StopPanelSampler(); }
 }  // namespace panelTest
 """
 source = source[:start] + hooks + body + source[end:]

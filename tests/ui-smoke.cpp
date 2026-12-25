@@ -569,10 +569,12 @@ void CheckDeepTaskbarButton(
 }
 
 #include "details-panel-ui.inc.cpp"
+#include "details-panel-live.inc.cpp"
 
 int wmain(int argc, wchar_t** argv) {
     std::wcout << std::unitbuf;
-    if (argc != 2) return 2;
+    bool live = argc == 3 && !wcscmp(argv[2], L"--live-panel");
+    if (argc != 2 && !live) return 2;
     init_apartment(apartment_type::single_threaded);
     Windows::UI::Xaml::Hosting::WindowsXamlManager manager{nullptr};
     Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island{nullptr};
@@ -611,6 +613,9 @@ int wmain(int argc, wchar_t** argv) {
         HWND child = nullptr;
         check_hresult(native->get_WindowHandle(&child));
         SetWindowPos(child, nullptr, 0, 0, 520, 64, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (live) {
+            LivePanelChecks(island, child, argv[1]);
+        } else {
         CheckDeepTaskbarButton(island);
         DetailsPanelChecks(island, window, child, argv[1]);
         Grid frame;
@@ -1896,6 +1901,7 @@ int wmain(int argc, wchar_t** argv) {
             g_capacityBudgets != capacityBudgets || g_widgetFontMetrics.widths != fontWidths)
             throw std::runtime_error("Move teardown discarded reusable plain font measurements");
         std::wcout << L"PASS: XAML resize/restore, mapping/cache, margins, reservation rollback, preview renders, history-preserving teardown\n";
+        }
 
     } catch (const hresult_error& error) {
         std::wcerr << L"XAML failure 0x" << std::hex << static_cast<uint32_t>(error.code())
