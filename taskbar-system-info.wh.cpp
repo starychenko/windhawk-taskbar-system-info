@@ -3645,7 +3645,9 @@ struct LhmReading {
 struct LhmLogState {
     LhmStatus status = LhmStatus::Connected;
     int httpStatus = 0;
+    // Only for temperatures that no earlier provider supplies.
     bool cpuMissing = false;
+    bool gpuMissing = false;
     bool gpuAmbiguous = false;
     bool operator==(const LhmLogState&) const = default;
 };
@@ -3662,6 +3664,8 @@ struct LhmWorker {
     uint64_t revision = 0;
     std::chrono::seconds interval{1};
     SampleTime lastDemand{};
+    bool cpuNeeded = false;
+    bool gpuNeeded = false;
     std::optional<LhmReading> reading;
     std::optional<LhmLogState> logged;
 };
@@ -3678,7 +3682,7 @@ std::chrono::seconds LhmRetryDelay(unsigned failures) {
 }
 
 // One line for each change of state.
-void LogLhmState(const LhmLogState& state, int port) {
+void LogLhmState(const LhmLogState& state, const LhmRequest& request) {
     {
         std::lock_guard lock(g_lhm.mutex);
         if (g_lhm.logged == state) {
@@ -3686,12 +3690,23 @@ void LogLhmState(const LhmLogState& state, int port) {
         }
         g_lhm.logged = state;
     }
+    const int port = request.port;
     switch (state.status) {
         case LhmStatus::Connected:
-            Wh_Log(L"LibreHardwareMonitor answers on port %d%s%s", port,
+            Wh_Log(L"LibreHardwareMonitor answers on port %d%s%s%s%s%s", port,
                    state.cpuMissing
-                       ? L"; no CPU temperature, check the sensor filter or "
-                         L"run it as administrator"
+                       ? L"; no CPU temperature, check the CPU temperature "
+                         L"sensor filter and that the PawnIO driver is "
+                         L"installed"
+                       : L"",
+                   state.gpuMissing ? L"; no GPU temperature for " : L"",
+                   !state.gpuMissing ? L""
+                   : request.gpuAdapter && !request.gpuAdapter->empty()
+                       ? request.gpuAdapter->c_str()
+                       : L"the selected adapter",
+                   state.gpuMissing
+                       ? L", check the GPU adapter and GPU temperature sensor "
+                         L"filters"
                        : L"",
                    state.gpuAmbiguous
                        ? L"; several graphics cards match, set the GPU "
@@ -3723,8 +3738,15 @@ void LogLhmState(const LhmLogState& state, int port) {
                    port);
             break;
         case LhmStatus::UnexpectedStatus:
-            Wh_Log(L"LibreHardwareMonitor: HTTP status %d on port %d",
-                   state.httpStatus, port);
+            // The Windows HTTP server refuses the name 127.0.0.1 with status
+            // 400 if the program registered another address.
+            Wh_Log(L"LibreHardwareMonitor: HTTP status %d on port %d%s",
+                   state.httpStatus, port,
+                   state.httpStatus == 400
+                       ? L"; its web server may be bound to another network "
+                         L"address, choose 0.0.0.0 in Options > Remote Web "
+                         L"Server > Interface / Port and turn Run off and on"
+                       : L"");
             break;
         case LhmStatus::InvalidResponse:
             Wh_Log(L"LibreHardwareMonitor: the answer on port %d is not its "
@@ -3823,14 +3845,12 @@ void RunLhmWorker() {
         // Only this block allocates memory. Running out of it is one more
         // failed attempt, with the same pause and a single log line.
         LhmAttempt attempt;
-        int port = 0;
+        LhmRequest request;
         try {
-            LhmRequest request;
             {
                 std::lock_guard lock(g_lhm.mutex);
                 request = g_lhm.request;
             }
-            port = request.port;
             if (winsock.ready) {
                 attempt = RequestLhmTemperatures(request);
             }
@@ -3842,6 +3862,7 @@ void RunLhmWorker() {
         }
         const LhmSelection& selection = attempt.selection;
         bool useful = selection.cpu || selection.gpu;
+        LhmLogState state{attempt.status, attempt.httpStatus};
         {
             std::lock_guard lock(g_lhm.mutex);
             if (g_lhm.stop || revision != g_lhm.revision) {
@@ -3851,11 +3872,15 @@ void RunLhmWorker() {
                 g_lhm.reading = {selection.cpu, selection.gpu,
                                  SampleTime::clock::now()};
             }
+            if (attempt.status == LhmStatus::Connected) {
+                state.cpuMissing = g_lhm.cpuNeeded && !selection.cpu;
+                state.gpuAmbiguous =
+                    g_lhm.gpuNeeded && selection.gpuAmbiguous;
+                state.gpuMissing = g_lhm.gpuNeeded && !selection.gpu &&
+                                   !selection.gpuAmbiguous;
+            }
         }
-        bool connected = attempt.status == LhmStatus::Connected;
-        LogLhmState({attempt.status, attempt.httpStatus,
-                     connected && !selection.cpu, selection.gpuAmbiguous},
-                    port);
+        LogLhmState(state, request);
         if (useful) {
             failures = 0;
             answeredAt = SampleTime::clock::now();
@@ -3871,7 +3896,7 @@ void LhmWorkerProc() {
         RunLhmWorker();
     } catch (...) {
         // The next sample starts a new thread if it is still needed.
-        LogLhmState({LhmStatus::WorkerFailed}, 0);
+        LogLhmState({LhmStatus::WorkerFailed}, {});
     }
 }
 
@@ -3952,6 +3977,8 @@ void ReadLibreHardwareMonitor(
         std::lock_guard lock(g_lhm.mutex);
         g_lhm.lastDemand = now;
         g_lhm.interval = interval;
+        g_lhm.cpuNeeded = !snapshot.cpuTemp;
+        g_lhm.gpuNeeded = !snapshot.gpuTemp;
         if (g_lhm.request != request) {
             // Keep the half of the reading that the change does not concern.
             if (g_lhm.reading &&
@@ -3977,7 +4004,7 @@ void ReadLibreHardwareMonitor(
         }
     }
     if (!EnsureLhmWorker()) {
-        LogLhmState({LhmStatus::WorkerFailed}, settings.lhmPort);
+        LogLhmState({LhmStatus::WorkerFailed}, {});
     }
     if (!reading) {
         return;
