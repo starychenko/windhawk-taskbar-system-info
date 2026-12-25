@@ -10,12 +10,14 @@
 #include <pdhmsg.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 #include <windhawk_api.h>
 
@@ -124,16 +126,40 @@ inline PDH_STATUS Array(PDH_HCOUNTER handle, DWORD, LPDWORD bytes,
     *bytes = required; *count = 1;
     return ERROR_SUCCESS;
 }
-inline HANDLE OpenMapping(DWORD, BOOL, LPCWSTR) {
-    return mapping.empty() ? nullptr : mappingHandle;
+// Every mapping other than HWiNFO's, by the exact name the reader asks for.
+// The address of the bytes doubles as the handle.
+inline std::map<std::wstring, std::vector<BYTE>> namedMappings;
+inline std::vector<std::wstring> openedMappings;
+inline std::vector<BYTE>* NamedMapping(HANDLE handle) {
+    for (auto& [name, bytes] : namedMappings) {
+        if (handle == &bytes) return &bytes;
+    }
+    return nullptr;
 }
-inline HANDLE OpenMutex(DWORD, BOOL, LPCWSTR) { return mutexAvailable ? mutexHandle : nullptr; }
+inline HANDLE OpenMapping(DWORD, BOOL, LPCWSTR name) {
+    openedMappings.push_back(name);
+    if (wcscmp(name, L"Global\\HWiNFO_SENS_SM2") == 0) {
+        return mapping.empty() ? nullptr : mappingHandle;
+    }
+    auto it = namedMappings.find(name);
+    if (it == namedMappings.end()) return nullptr;
+    return &it->second;
+}
+// What production code holds right now: views, the HWiNFO mutex and its handle,
+// and the HWiNFO registry key.
+inline std::atomic<int> held{0};
+inline HANDLE OpenMutex(DWORD, BOOL, LPCWSTR) {
+    if (!mutexAvailable) return nullptr;
+    ++held;
+    return mutexHandle;
+}
 // Placement retries: waits on this event expire at once and are recorded next
 // to the delays announced in the log.
 inline HANDLE instantEvent = nullptr;
 inline std::mutex retryMutex;
 inline std::vector<DWORD> retryWaits;
 inline std::vector<DWORD> announcedRetries;
+inline std::vector<std::wstring> logLines;
 inline void Log(PCWSTR message, ...) {
     constexpr PCWSTR prefix = L"Taskbar placement failed; retrying in ";
     wchar_t text[1024]{};
@@ -141,8 +167,12 @@ inline void Log(PCWSTR message, ...) {
     va_start(arguments, message);
     _vsnwprintf(text, std::size(text) - 1, message, arguments);
     va_end(arguments);
+    std::lock_guard lock(retryMutex);
+    // The real log function takes no memory from the module.
+    bool outside = std::exchange(testThread, true);
+    logLines.push_back(text);
+    testThread = outside;
     if (wcsncmp(text, prefix, wcslen(prefix)) == 0) {
-        std::lock_guard lock(retryMutex);
         announcedRetries.push_back(wcstoul(text + wcslen(prefix), nullptr, 10));
     }
 }
@@ -152,10 +182,14 @@ inline DWORD Wait(HANDLE handle, DWORD timeout) {
         retryWaits.push_back(timeout);
         return WAIT_TIMEOUT;
     }
-    return handle == mutexHandle ? (mutexTimeout ? WAIT_TIMEOUT : WAIT_OBJECT_0)
-                                 : WaitForSingleObject(handle, timeout);
+    if (handle != mutexHandle) return WaitForSingleObject(handle, timeout);
+    if (mutexTimeout) return WAIT_TIMEOUT;
+    ++held;
+    return WAIT_OBJECT_0;
 }
-inline LPVOID Map(HANDLE, DWORD, DWORD, DWORD, SIZE_T) {
+inline LPVOID Map(HANDLE handle, DWORD, DWORD, DWORD, SIZE_T) {
+    ++held;
+    if (auto* bytes = NamedMapping(handle)) return bytes->data();
     return mapping.data() + mappingOffset;
 }
 inline SIZE_T VirtualMemory(LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size) {
@@ -165,19 +199,34 @@ inline SIZE_T VirtualMemory(LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZ
         info->RegionSize = mapping.size();
         return sizeof(*info);
     }
+    for (auto& [name, bytes] : namedMappings) {
+        if (address == bytes.data()) {
+            *info = {};
+            info->BaseAddress = bytes.data();
+            info->RegionSize = bytes.size();
+            return sizeof(*info);
+        }
+    }
     return VirtualQuery(address, info, size);
 }
-inline BOOL Unmap(LPCVOID) { return TRUE; }
-inline BOOL Release(HANDLE) { return TRUE; }
+inline BOOL Unmap(LPCVOID) { --held; return TRUE; }
+inline BOOL Release(HANDLE) { --held; return TRUE; }
 inline BOOL CloseHandleChecked(HANDLE handle) {
-    return handle == mappingHandle || handle == mutexHandle ? TRUE : CloseHandle(handle);
+    if (handle == mutexHandle) --held;
+    return handle == mappingHandle || handle == mutexHandle || NamedMapping(handle)
+               ? TRUE : CloseHandle(handle);
 }
 inline LSTATUS OpenRegistry(HKEY, LPCWSTR, DWORD, REGSAM access, PHKEY key) {
     if (nativeRegistrySource) return RegOpenKeyExW(nativeRegistrySource, L"", 0, access, key);
     *key = registryKey;
+    ++held;
     return ERROR_SUCCESS;
 }
-inline LSTATUS CloseRegistry(HKEY key) { return key == registryKey ? ERROR_SUCCESS : RegCloseKey(key); }
+inline LSTATUS CloseRegistry(HKEY key) {
+    if (key != registryKey) return RegCloseKey(key);
+    --held;
+    return ERROR_SUCCESS;
+}
 inline LSTATUS RegistryInfo(HKEY key, LPWSTR cls, LPDWORD clsLength, LPDWORD reserved,
                            LPDWORD subkeys, LPDWORD maxSubkey, LPDWORD maxClass,
                            LPDWORD values, LPDWORD maxName, LPDWORD maxValue,
@@ -216,6 +265,16 @@ inline LSTATUS RegistryValue(HKEY key, LPCWSTR name, LPDWORD reserved, LPDWORD t
     }
     *bytes = required;
     return ERROR_SUCCESS;
+}
+// The LibreHardwareMonitor client is the module's only Winsock user. Tests that
+// do not serve it a local port must not reach one that belongs to the machine.
+inline std::atomic<bool> socketsAllowed{false};
+inline std::atomic<int> socketsOpened{0};
+inline SOCKET WSAAPI OpenSocket(int family, int type, int protocol,
+                                LPWSAPROTOCOL_INFOW info, GROUP group, DWORD flags) {
+    ++socketsOpened;
+    if (!socketsAllowed) { WSASetLastError(WSAEACCES); return INVALID_SOCKET; }
+    return WSASocketW(family, type, protocol, info, group, flags);
 }
 inline std::map<std::wstring, std::wstring> localStorage;
 inline bool localSaveFails = false;
@@ -257,6 +316,7 @@ inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
 #define UnmapViewOfFile fake::Unmap
 #define ReleaseMutex fake::Release
 #define CloseHandle fake::CloseHandleChecked
+#define WSASocketW fake::OpenSocket
 #define RegOpenKeyExW fake::OpenRegistry
 #define RegCloseKey fake::CloseRegistry
 #define RegQueryValueExW fake::RegistryValue

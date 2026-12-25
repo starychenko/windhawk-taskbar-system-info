@@ -133,6 +133,23 @@ struct SecondaryTestContext {
     std::wstring folder;
     std::string error;
 };
+// One settings value for the memory sizes, with the model the primary published.
+struct CapacityCase {
+    MemoryDecimals decimals;
+    const wchar_t *ram, *vram, *image;
+    std::shared_ptr<const ModSettings> settings;
+    std::shared_ptr<const WidgetPresentation> model;
+};
+std::vector<CapacityCase> capacityCases;
+void CheckCapacityCells(const WidgetElements& view, const CapacityCase& expected) {
+    if (view.texts[5].Text() != expected.ram || view.texts[11].Text() != expected.vram)
+        throw std::runtime_error("Memory decimals setting did not reach the text");
+    for (int index : {5, 11}) {
+        auto slot = Controls::Primitives::LayoutInformation::GetLayoutSlot(view.texts[index]);
+        if (view.texts[index].ActualWidth() <= 0 || view.texts[index].DesiredSize().Width > slot.Width + 1)
+            throw std::runtime_error("Memory size is clipped after a decimals change");
+    }
+}
 bool CompositionBorderChecks(Grid host);
 #include "preferred-layout-ui.inc.cpp"
 
@@ -211,6 +228,18 @@ void SecondaryUiChecks(const std::wstring& folder,
                         copy->view.netRows[1].Visibility() != Visibility::Visible)
                         throw std::runtime_error("secondary network values or unit switching lost");
                 }
+                stage = "capacity";
+                std::vector<double> capacityWidths;
+                for (const auto& expected : capacityCases) {
+                    copy->settings = expected.settings; copy->model = expected.model; copy->styled = false;
+                    UpdateSecondaryWidget(*copy, true); settle();
+                    CheckCapacityCells(copy->view, expected);
+                    capacityWidths.push_back(copy->view.host.Width());
+                }
+                if (capacityWidths.size() != 4 || !(capacityWidths[1] > capacityWidths[0]) ||
+                    !(capacityWidths[2] < capacityWidths[0]) || capacityWidths[3] != capacityWidths[0])
+                    throw std::runtime_error("secondary width does not follow the memory decimals");
+                copy->settings = test.settings; copy->model = test.model; copy->styled = false;
                 SecondaryPreferenceChecks(*copy, root, test.settings);
                 // Exercise the shared high-contrast styling contract without
                 // changing the user's Windows accessibility settings.
@@ -893,7 +922,45 @@ int wmain(int argc, wchar_t** argv) {
             networkModel->metrics.netDownBytes = 125000000;
             networkModel->metrics.netUpBytes = 1536;
             model = networkModel;
+            // The setting changes while the last sample stays the same: the text
+            // and its measured column must follow at once, back and forth. RAM and
+            // VRAM share a column, so the wider RAM decides its width here.
+            capacityCases = {{MemoryDecimals::Vram, L"31.6/32G", L"7.4/7.7G", L"memory-decimals-vram.png"},
+                             {MemoryDecimals::Both, L"31.6/31.8G", L"7.4/7.7G", L"memory-decimals-both.png"},
+                             {MemoryDecimals::None, L"32/32G", L"7/8G", L"memory-decimals-none.png"},
+                             {MemoryDecimals::Vram, L"31.6/32G", L"7.4/7.7G", nullptr}};
+            auto arrangePrimary = [&] {
+                frame.Width(1800); root.Width(1800); frame.Height(48); root.Height(48);
+                frame.Measure(Size{1800, 48}); frame.Arrange(Rect{0, 0, 1800, 48});
+                frame.UpdateLayout(); Pump();
+            };
+            arrangePrimary();
+            MetricsSnapshot full = model->metrics; full.capturedAt = SampleTime::clock::now();
+            full.ramUsedGb = 31.6; full.ramTotalGb = 31.8; full.vramUsedGb = 7.4; full.vramTotalGb = 7.6719;
+            PublishMetrics(full);
+            std::vector<double> capacityWidths;
+            for (auto& expected : capacityCases) {
+                auto settings = std::make_shared<ModSettings>(*multiple);
+                settings->preferredLayout = WidgetLayoutMode::NoGraphs;
+                settings->memoryDecimals = expected.decimals;
+                { std::lock_guard lock(g_settingsMutex); g_settings = settings; }
+                ApplyWidgetSettings(); UpdateWidgetText(true); arrangePrimary();
+                CheckCapacityCells(PrimaryElements(), expected);
+                CaptureWidgetPreviewContext capture; CaptureWidgetPreview(&capture);
+                if (capture.frame.texts[5].text != expected.ram || capture.frame.texts[11].text != expected.vram)
+                    throw std::runtime_error("Move preview lost the memory decimals setting");
+                if (expected.image) SaveImage(frame, argv[1], expected.image);
+                capacityWidths.push_back(g_widgetHost.Width());
+                expected.settings = settings;
+                std::lock_guard lock(g_presentationMutex); expected.model = g_presentation;
+            }
+            if (!(capacityWidths[1] > capacityWidths[0]) || !(capacityWidths[2] < capacityWidths[0]) ||
+                capacityWidths[3] != capacityWidths[0])
+                throw std::runtime_error("Primary width does not follow the memory decimals");
+            { std::lock_guard lock(g_settingsMutex); g_settings = multiple; }
+            ApplyWidgetSettings(); PublishDocumentationSamples();
             SecondaryUiChecks(argv[1], multiple, model);
+            std::wcout << L"PASS: memory decimals relayout the widget, its copies and the move preview\n";
             CoordinatorUiChecks(argv[1], multiple, model);
             g_settings = initialSettings; ApplyWidgetSettings();
         }

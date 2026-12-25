@@ -35,7 +35,9 @@ snaps to a usable place. A red frame means the position cannot be saved.
 1. Install and enable the mod. CPU, GPU, RAM and VRAM usually work without
    additional software. See [Install](#install) for the current source.
 2. Leave **Temperature source** on **Automatic**. If a temperature stays at
-   `--°C`, check [Setting up HWiNFO temperatures](#setting-up-hwinfo-temperatures).
+   `--°C`, set up [HWiNFO](#setting-up-hwinfo-temperatures),
+   [LibreHardwareMonitor](#setting-up-librehardwaremonitor-temperatures) or
+   [Core Temp](#setting-up-core-temp-temperatures).
 3. Set **Move widget hotkey** to an unused combination, press it, drag the widget
    along the taskbar, then press **Enter**.
    You can drag onto another monitor's taskbar too. **Esc** keeps the old position.
@@ -264,15 +266,24 @@ compatibility fix. A particular Taskbar Styler preset still needs a live check.
 - GPU usage and memory usage come from Windows performance counters. Adapter
   identity and memory capacity come from D3DKMT, with DXGI as the fallback.
 - RAM usage and capacity come from Windows memory status.
-- Temperatures come from HWiNFO or the Windows/driver interfaces listed below.
+- Temperatures come from HWiNFO, LibreHardwareMonitor, Core Temp or the
+  Windows/driver interfaces listed below.
 
 CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-VRAM totals and RAM totals under 4 GiB keep one decimal place when they differ
-noticeably from a whole number, such as `15.7G` for a card that reports
-15.67 GiB. Larger RAM totals are rounded: 31.8 GiB of usable RAM shows as `32G`.
+Used memory has one decimal place. A total gets one only when it differs
+noticeably from a whole number. **Memory decimals** decides which totals do:
+
+| Memory decimals | 12.4 of 31.8 GiB RAM | 2.3 of 15.67 GiB VRAM |
+| --- | --- | --- |
+| **Exact VRAM total, rounded RAM total** (default) | `12.4/32G` | `2.3/15.7G` |
+| **Exact RAM and VRAM totals** | `12.4/31.8G` | `2.3/15.7G` |
+| **Whole numbers only** | `12/32G` | `2/16G` |
+
+Sizes under 4 GiB keep their decimals in every mode, because `0.4/0.5G` would
+otherwise read as `0/1G`.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -297,18 +308,35 @@ or GPU settings. Network rates come from local Windows interface counters,
 summed over connected physical adapters; no traffic is inspected. The mod does
 not collect disk activity, send telemetry or make internet requests.
 
+LibreHardwareMonitor publishes its readings through a web server on your
+computer. When the mod uses it, it asks `127.0.0.1` for the sensor list. That
+request stays on the computer, carries no user name or password and never follows
+a redirect. With **Automatic**, the mod sends it only while a temperature is
+missing from the sources that come first.
+
 ## Temperature providers
 
-**Automatic** fills CPU and GPU temperatures separately. It tries HWiNFO Shared
-Memory, then HWiNFO Gadget Registry, then the Windows fallback for any temperature
-that is still missing.
+**Automatic** fills CPU and GPU temperatures separately and takes each one from
+the first source that has it:
+
+| Order | CPU temperature | GPU temperature |
+| ---: | --- | --- |
+| 1 | HWiNFO Shared Memory | HWiNFO Shared Memory |
+| 2 | HWiNFO Gadget Registry | HWiNFO Gadget Registry |
+| 3 | LibreHardwareMonitor | Windows display driver (D3DKMT) |
+| 4 | Core Temp | LibreHardwareMonitor |
+| 5 | Windows ACPI thermal zones | |
+
+Every other choice reads only the source it names:
 
 | Temperature source | What it reads |
 | --- | --- |
-| **Automatic** | HWiNFO first, then Windows/driver readings for missing temperatures. |
+| **Automatic** | The order above. |
 | **HWiNFO automatic** | Shared Memory, then Gadget Registry. |
 | **HWiNFO Shared Memory** | `Global\HWiNFO_SENS_SM2` only. The shared-memory interface targets HWiNFO 7.0 or newer. |
 | **HWiNFO Gadget Registry** | `HKCU\Software\HWiNFO64\VSB` only. HWiNFO and Explorer must use the same Windows user. |
+| **LibreHardwareMonitor** | CPU and GPU temperatures from its web server on this computer. |
+| **Core Temp** | CPU temperature from its shared memory. Core Temp has no GPU temperature, so that field shows `--°C`. |
 | **Windows native** | GPU temperature from the selected display driver through D3DKMT; CPU fallback from Windows ACPI thermal zones through PDH. |
 | **Disabled** | Skips temperature collection and removes both temperature fields and their width. Usage, memory and enabled graphs keep working. |
 
@@ -318,12 +346,17 @@ processor-related sensor. They are not always the CPU package temperature.
 zone aggregation** uses their average by default, or the hottest zone if selected.
 The Windows CPU fallback stays unavailable if the system exposes no thermal zones.
 
-HWiNFO is optional and is not bundled with the mod. Automatic CPU matching
-prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or `CPU Package`; GPU matching
+HWiNFO, LibreHardwareMonitor and Core Temp are optional and are not bundled with
+the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or
+`CPU Package`. If LibreHardwareMonitor lists no package temperature, `Core Max`
+is next. Some older Ryzen and Threadripper processors list `Tctl` and `Tdie`
+separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching
 prefers `GPU Temperature` for the selected adapter. On a multi-GPU system, use
-the adapter and temperature filters if automatic matching picks the wrong sensor.
-If Windows has never supplied an adapter identity and no adapter filter is set,
-HWiNFO uses its generic GPU-temperature match.
+the adapter and temperature filters if automatic matching picks the wrong
+sensor. The temperature filters apply to HWiNFO and
+LibreHardwareMonitor. If Windows has never supplied an adapter identity and no
+adapter filter is set, HWiNFO uses its generic GPU-temperature match, and
+LibreHardwareMonitor is used only if it lists a single graphics card.
 
 An unavailable reading shows `--°C`. An old temperature is not kept as a current
 reading. One missing provider does not stop the other metrics.
@@ -337,6 +370,9 @@ then tries the remaining sources; missing temperatures in HWiNFO-only modes
 show `--°C`.
 Use Shared Memory when constant temperatures must remain available. A new
 Registry write restores readings, even if the selected temperature is unchanged.
+LibreHardwareMonitor readings expire after five seconds or three update
+intervals, whichever is longer. Core Temp publishes no timestamp, so the mod
+stops using its data after a minute without any change in it.
 
 ## Setting up HWiNFO temperatures
 
@@ -369,6 +405,56 @@ The [HWiNFO author's setup note](https://www.hwinfo.com/forum/threads/hwinfomoni
 explains the Gadget tab and the registry location. If the wrong sensor is chosen,
 set **CPU temperature sensor filter** or **GPU temperature sensor filter** to a
 distinctive part of its HWiNFO name. Otherwise, leave the filters empty.
+
+## Setting up LibreHardwareMonitor temperatures
+
+[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+is an open-source alternative without a 12-hour session limit. The mod reads it
+through its web server, which is off until you turn it on. Use version 0.9.5 or
+newer. Versions 0.9.3 and 0.9.4 also work, but they read CPU temperatures through
+the WinRing0 driver, which
+[Microsoft Defender reports as vulnerable](https://support.microsoft.com/windows/security/threat-malware-protection/microsoft-defender-antivirus-alert-vulnerabledriver-winnt-winring0)
+and can block.
+
+1. Run LibreHardwareMonitor. If it offers to install the PawnIO driver, accept:
+   CPU temperatures need it.
+2. Turn on **Options > Remote Web Server > Run**.
+3. Keep the mod on **Automatic**, or select **LibreHardwareMonitor** to use only
+   that program.
+4. To start it with Windows, turn on **Run On Windows Startup**, **Start
+   Minimized** and **Minimize To Tray** under **Options**.
+
+To check the server, open `http://127.0.0.1:8085/data.json` in a browser on the
+same computer. You should see text with the names of your sensors. If you don't:
+
+- If you changed the port in LibreHardwareMonitor, enter the same number in
+  **LibreHardwareMonitor port**.
+- If the page says **Bad Request - Invalid Hostname**, the server is bound to an
+  address of your local network. Open **Options > Remote Web Server > Interface /
+  Port** and choose `127.0.0.1` if it is listed, otherwise `0.0.0.0`, which means
+  every address of this computer and is the default. Version 0.9.4 lists neither
+  of them, so update it.
+- After changing the port or address, turn **Run** off and on again.
+- Leave authentication off. The mod does not send a user name or password.
+
+The mod matches a graphics card by its name. If LibreHardwareMonitor lists two
+identical cards, their names do not tell which one Windows uses, so the mod shows
+neither. Set **GPU temperature sensor filter** to the identifier of one of them,
+for example `gpu-nvidia/1`. Identifiers are the `SensorId` values on the page
+above.
+
+## Setting up Core Temp temperatures
+
+[Core Temp](https://www.alcpu.com/CoreTemp/) reads only the CPU. The mod shows its
+hottest core.
+
+1. Run Core Temp 1.21 or newer and keep it open. Earlier versions are affected
+   by CVE-2026-109836.
+2. Keep the mod on **Automatic**, or select **Core Temp** to use only that
+   program.
+
+The mod reads Core Temp's standard shared memory. It does not use the separate
+**Enable global shared memory (SNMP)** option.
 
 ## Settings reference
 
@@ -416,11 +502,13 @@ distinctive part of its HWiNFO name. Otherwise, leave the filters empty.
 | **Critical memory usage** | RAM/VRAM critical level; default: 90%. |
 | **GPU adapter filter** | Partial Windows adapter name. Empty selects the GPU with the most dedicated VRAM. |
 | **GPU memory type** | Automatic, Dedicated VRAM or Shared GPU memory. |
+| **Memory decimals** | How RAM and VRAM sizes are rounded. By default VRAM totals are exact and RAM totals show the installed size. See Metrics and alerts. |
 | **Temperature source** | The provider modes listed above; default: Automatic. |
+| **LibreHardwareMonitor port** | Port of its web server, 1-65535; default: 8085. An invalid number means the default. |
 | **Windows thermal zone filter** | Partial zone name for the Windows CPU fallback. |
 | **Windows thermal zone aggregation** | Average or Hottest; default: Average. |
-| **CPU temperature sensor filter** | Partial HWiNFO CPU sensor name. |
-| **GPU temperature sensor filter** | Partial HWiNFO GPU sensor name. |
+| **CPU temperature sensor filter** | Partial HWiNFO or LibreHardwareMonitor CPU sensor name. |
+| **GPU temperature sensor filter** | Partial HWiNFO or LibreHardwareMonitor GPU sensor name, or a LibreHardwareMonitor identifier such as `gpu-nvidia/1`. |
 
 Manual text, graph and alert colors apply when adaptive colors are off. A critical
 threshold is kept above its warning threshold. Alerts only change the display.
@@ -429,8 +517,9 @@ threshold is kept above its warning threshold. Alerts only change the display.
 
 | What you see | What to check |
 | --- | --- |
-| Temperature stays at `--°C` | Windows may not expose that sensor. Configure HWiNFO and confirm it is running. Leave Automatic mode on. |
-| HWiNFO stops after about 12 hours | Re-enable Shared Memory, use Gadget Registry or let Automatic use Windows readings. |
+| Temperature stays at `--°C` | Windows may not expose that sensor. Set up HWiNFO, LibreHardwareMonitor or Core Temp and confirm it is running. Leave Automatic mode on. |
+| LibreHardwareMonitor is running, but its temperatures are missing | Turn on Options > Remote Web Server > Run and open `http://127.0.0.1:8085/data.json`. Check the port and network address, and turn authentication off. If only the CPU temperature is missing, restart the program and accept the PawnIO driver. The Windhawk log names the reason. |
+| HWiNFO stops after about 12 hours | Re-enable Shared Memory, use Gadget Registry, switch to LibreHardwareMonitor or Core Temp, or let Automatic use Windows readings. |
 | GPU temperature belongs to another card | Set GPU adapter filter, then GPU temperature sensor filter if needed. |
 | GPU or VRAM stays at `--` after a driver update | Allow up to one minute for adapter refresh or a fresh-counter probe, plus a few samples to establish a baseline. Check the Windhawk log; reload the mod if Windows still supplies no valid readings. |
 | Integrated-GPU memory looks too large | Automatic shows the Windows shared-memory limit. Select Dedicated VRAM only if you want the reserved carve-out. |
@@ -444,7 +533,8 @@ threshold is kept above its warning threshold. Alerts only change the display.
 | Another taskbar mod overlaps it | Only discoverable XAML bounds are mapped. Custom drawing or separate windows may need a different position or a compatibility fix. |
 
 The Windhawk log records provider changes, adapter selection, counter recovery,
-placement errors and sensor mismatches. It does not print every sample.
+placement errors, sensor mismatches and why LibreHardwareMonitor cannot be read.
+It does not print every sample.
 
 ## Compatibility
 
@@ -456,6 +546,9 @@ Placement and editing pass isolated XAML/Win32 tests. Live secondary taskbar
 creation/removal, top taskbars, mixed-DPI moves, physical unplug/reconnect,
 restart persistence and most Taskbar Styler presets have not been checked in
 Explorer. The [release notes](docs/releases) list what was checked for each version.
+
+LibreHardwareMonitor and Core Temp support is covered by isolated tests with
+sample data. It has not been checked with the running programs.
 
 The normal widget uses native taskbar XAML. Move mode uses a temporary Win32
 window. It does not use XAML Diagnostics. Display changes recheck the target even
@@ -495,6 +588,10 @@ The regression suite includes the production module with fake provider APIs and
 Windhawk storage. Its checks cover graph gaps, sampling deadlines, HWiNFO
 reordering, sparse registry entries, locale-independent numbers, GPU-query
 recovery, placement, spacing, hotkeys, saved profiles, cancellation and rollback.
+The LibreHardwareMonitor client also runs against a small server on an ephemeral
+loopback port that refuses, stays silent, drips, redirects, asks for credentials,
+floods, or sends truncated and malformed data. Failed allocations in the worker
+threads are simulated as well.
 It includes 100,000 generated placement/serialization/confirmation cases and
 invalid-engine recovery with a separate, delayed rate-counter probe.
 Native callbacks run on private hidden windows.
@@ -546,6 +643,12 @@ It checks both the array status and each matching value's `CStatus`; injected
 engine failures must exit with code 5. Missing engine instances count as idle
 0% only when the selected adapter's memory counter supplies a valid reading.
 It does not simulate a driver replacement or a physical monitor change.
+
+LibreHardwareMonitor is read on a separate thread that exists only while its
+readings are needed. It asks half a second before the sample that shows the
+answer. One three-second limit covers the whole request, unloading interrupts it
+at any point, and a sample only copies the last reading. Failed requests are
+repeated after 2, 4, 8, 16 and then every 30 seconds.
 
 Collection runs on a worker thread and the UI consumes completed snapshots. CPU
 and GPU queries are separate, so GPU recovery does not reset CPU readings.
@@ -605,5 +708,9 @@ by Michael Maltsev (`m417z`). Native GPU temperature collection follows his
 Secondary-taskbar discovery is adapted from
 [Taskbar Fluent Media Player](https://github.com/Salyts/Taskbar-Fluent-Media-Player)
 by Salyts.
+
+[Cristian Figueiredo dos Santos](https://github.com/eusouocristian)
+(`eusouocristian`) proposed LibreHardwareMonitor and Core Temp support and wrote
+its first version.
 
 Released under [GPL-3.0](LICENSE).

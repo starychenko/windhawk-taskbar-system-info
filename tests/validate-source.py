@@ -139,6 +139,10 @@ def main() -> int:
     for heading, following in [
         ("## Moving and saved positions", "## Placement and spacing"),
         ("## Placement and spacing", "## Metrics and alerts"),
+        ("## Metrics and alerts", "## Temperature providers"),
+        ("## Temperature providers", "## Setting up HWiNFO temperatures"),
+        ("## Setting up HWiNFO temperatures", "## Settings "),
+        ("### Layout and sampling", "## Compatibility"),
     ]:
         assert (
             embedded_readme.split(heading, 1)[1].split(following, 1)[0]
@@ -150,7 +154,7 @@ def main() -> int:
 
     expected = {
         "id": "taskbar-system-info",
-        "version": "1.9.2",
+        "version": "1.10.0",
         "author": "Yevhenii Starychenko",
         "github": "https://github.com/starychenko",
         "license": "GPL-3.0",
@@ -164,8 +168,21 @@ def main() -> int:
     assert metadata.get("name:uk-UA")
     assert metadata.get("description:uk-UA")
 
+    # Windhawk links the mod with the options from its header. The local build
+    # and both test builds of the production source must link the same libraries.
+    libraries = re.findall(r"-l\w+", metadata["compilerOptions"])
+    assert "-lws2_32" in libraries
+    for script_path in (
+        BUILD_PATH,
+        ROOT / "tests" / "run-regression.ps1",
+        ROOT / "tests" / "run-ui-smoke.ps1",
+    ):
+        script = script_path.read_text(encoding="utf-8")
+        for library in libraries:
+            assert f"'{library}'" in script, f"{script_path.name} misses {library}"
+
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 35, f"Expected 35 settings, got {len(settings)}"
+    assert len(settings) == 37, f"Expected 37 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -231,6 +248,8 @@ def main() -> int:
         "hwinfoAuto",
         "sharedMemory",
         "gadgetRegistry",
+        "libreHardwareMonitor",
+        "coreTemp",
         "windowsNative",
         "disabled",
     }
@@ -240,6 +259,22 @@ def main() -> int:
         assert {
             str(next(iter(option))) for option in options if isinstance(option, dict)
         } == expected_temperature_sources
+
+    memory_decimals = next(item for item in settings if "memoryDecimals" in item)
+    assert memory_decimals["memoryDecimals"] == "vram"
+    for option_key in ("$options", "$options:uk-UA"):
+        options = memory_decimals[option_key]
+        assert isinstance(options, list)
+        assert [
+            str(next(iter(option))) for option in options if isinstance(option, dict)
+        ] == ["vram", "both", "none"]
+
+    lhm_port = next(item for item in settings if "libreHardwareMonitorPort" in item)
+    assert lhm_port["libreHardwareMonitorPort"] == 8085
+    assert "constexpr int kDefaultLhmPort = 8085;" in source
+    for item in settings:
+        key = next(key for key in item if not key.startswith("$"))
+        assert f'Setting(L"{key}")' in source, f"The setting {key} is never read"
 
     thermal_zone_aggregation = next(
         item for item in settings if "windowsThermalZoneAggregation" in item
@@ -262,10 +297,21 @@ def main() -> int:
         "Shared Memory Support",
         "Report to Gadget",
         "12 hours",
+        "## Setting up LibreHardwareMonitor temperatures",
+        "Options > Remote Web Server > Run",
+        "## Setting up Core Temp temperatures",
         "## Troubleshooting",
+        "[Cristian Figueiredo dos Santos](https://github.com/eusouocristian)",
     ):
         assert documentation_marker in readme
         assert documentation_marker in repository_readme
+    # Every setting is described under its English name.
+    for item in settings:
+        assert f"| **{item['$name']}** |" in repository_readme, item["$name"]
+    assert "WMI" not in readme
+    assert "Cristian Figueiredo dos Santos (eusouocristian)" in source.split(
+        "// ==WindhawkModReadme==", 1
+    )[0]
     assert "## Settings guide" in readme
     assert "## Settings reference" in repository_readme
 
@@ -320,6 +366,20 @@ def main() -> int:
         assert canonical_cpp(extract_cpp_function(source, helper_name)) == canonical_cpp(
             extract_cpp_function(metrics_smoke, helper_name)
         ), f"Smoke-test helper drifted from production: {helper_name}"
+    # LibreHardwareMonitor is asked over loopback by a client that cannot answer
+    # an authentication request or follow a redirect, on its own thread.
+    fetch = extract_cpp_function(source, "FetchLhmData")
+    assert "address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);" in fetch
+    assert "Authorization" not in source
+    assert source.count("WSASocketW(") == 1
+    for removed in ("winhttp", "wininet", "wbemidl", "iwbem", "getaddrinfo"):
+        assert removed not in source.lower(), f"Unexpected dependency: {removed}"
+    assert "[[clang::no_destroy]] LhmWorker g_lhm;" in source
+    assert "catch (...)" in extract_cpp_function(source, "LhmWorkerProc")
+    assert "StopLhmWorker();" in extract_cpp_function(source, "CloseMetricSources")
+    assert "FetchLhmData(" not in extract_cpp_function(
+        source, "ReadLibreHardwareMonitor"
+    )
     assert "static_assert(offsetof(HwInfoHeader, pollTime) == 12);" in source
     assert "static_assert(offsetof(HwInfoReadingPrefix, value) == 284);" in source
 
@@ -327,6 +387,26 @@ def main() -> int:
         source.index("void ReadTemperatures(") : source.index("uint64_t FileTimeValue(", source.index("void ReadTemperatures("))
     ]
     assert "case TemperatureSource::HwInfoAuto:" in temperature_dispatch
+    # An explicit source reads its own provider and nothing else.
+    for source_case, readers in (
+        ("HwInfoAuto", ["ReadHwInfoTemperatures"]),
+        ("SharedMemory", ["ReadHwInfoSharedMemory"]),
+        ("GadgetRegistry", ["ReadHwInfoGadgetRegistry"]),
+        ("LibreHardwareMonitor", ["ReadLibreHardwareMonitor"]),
+        ("CoreTemp", ["ReadCoreTempSharedMemory"]),
+        ("WindowsNative", ["ReadWindowsGpuTemperature", "ReadWindowsThermalZones"]),
+    ):
+        body = temperature_dispatch.split(f"case TemperatureSource::{source_case}:", 1)[
+            1
+        ].split("break;", 1)[0]
+        assert re.findall(r"\bRead\w+", body) == readers, source_case
+    assert re.findall(
+        r"\bRead\w+\(", extract_cpp_function(source, "ReadHwInfoTemperatures")
+    ) == [
+        "ReadHwInfoTemperatures(",
+        "ReadHwInfoSharedMemory(",
+        "ReadHwInfoGadgetRegistry(",
+    ]
     assert "ResolveGpuTemperatureAdapterName(settings)" in temperature_dispatch
     assert "ReadHwInfoTemperatures(snapshot, settings, gpuAdapterName," in temperature_dispatch
     assert "LogHwInfoGpuTemperatureMismatch" in temperature_dispatch

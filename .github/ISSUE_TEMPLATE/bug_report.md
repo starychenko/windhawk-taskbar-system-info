@@ -28,7 +28,7 @@ Does it happen every time? If this is a regression, which version last worked?
 - Architecture (x64 / ARM64):
 - CPU and GPU models:
 - Relevant mod settings and temperature provider:
-- HWiNFO version, if used:
+- HWiNFO, LibreHardwareMonitor or Core Temp version, if used:
 - Other taskbar mods:
 
 ## Display setup

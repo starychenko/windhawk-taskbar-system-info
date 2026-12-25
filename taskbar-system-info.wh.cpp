@@ -4,14 +4,14 @@
 // @name:uk-UA      Системний монітор панелі завдань
 // @description     CPU, GPU, RAM and VRAM on the Windows 11 taskbar, with temperatures, history graphs, adaptive layouts and live dragging.
 // @description:uk-UA CPU, GPU, RAM і VRAM на панелі завдань Windows 11: температури, графіки історії, адаптивні макети та перетягування живого віджета.
-// @version         1.9.2
+// @version         1.10.0
 // @author          Yevhenii Starychenko
 // @github          https://github.com/starychenko
 // @homepage        https://github.com/starychenko/windhawk-taskbar-system-info
 // @license         GPL-3.0
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -DWIN32_LEAN_AND_MEAN
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -lws2_32 -DWIN32_LEAN_AND_MEAN
 // ==/WindhawkMod==
 
 // Taskbar XAML discovery and window-thread marshaling are based on techniques
@@ -24,6 +24,10 @@
 // Salyts:
 // https://github.com/Salyts/Taskbar-Fluent-Media-Player
 // The first two projects are GPL-3.0; Taskbar Fluent Media Player is MIT.
+//
+// LibreHardwareMonitor and Core Temp support was proposed and first written by
+// Cristian Figueiredo dos Santos (eusouocristian):
+// https://github.com/eusouocristian
 
 /*
 Taskbar Fluent Media Player MIT notice:
@@ -88,7 +92,9 @@ snaps to a usable place. A red frame means the position cannot be saved.
 1. Install and enable the mod. CPU, GPU, RAM and VRAM usually work without
    additional software. See [Install](#install) for the current source.
 2. Leave **Temperature source** on **Automatic**. If a temperature stays at
-   `--°C`, check [Setting up HWiNFO temperatures](#setting-up-hwinfo-temperatures).
+   `--°C`, set up [HWiNFO](#setting-up-hwinfo-temperatures),
+   [LibreHardwareMonitor](#setting-up-librehardwaremonitor-temperatures) or
+   [Core Temp](#setting-up-core-temp-temperatures).
 3. Set **Move widget hotkey** to an unused combination, press it, drag the widget
    along the taskbar, then press **Enter**.
    You can drag onto another monitor's taskbar too. **Esc** keeps the old position.
@@ -317,15 +323,24 @@ compatibility fix. A particular Taskbar Styler preset still needs a live check.
 - GPU usage and memory usage come from Windows performance counters. Adapter
   identity and memory capacity come from D3DKMT, with DXGI as the fallback.
 - RAM usage and capacity come from Windows memory status.
-- Temperatures come from HWiNFO or the Windows/driver interfaces listed below.
+- Temperatures come from HWiNFO, LibreHardwareMonitor, Core Temp or the
+  Windows/driver interfaces listed below.
 
 CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-VRAM totals and RAM totals under 4 GiB keep one decimal place when they differ
-noticeably from a whole number, such as `15.7G` for a card that reports
-15.67 GiB. Larger RAM totals are rounded: 31.8 GiB of usable RAM shows as `32G`.
+Used memory has one decimal place. A total gets one only when it differs
+noticeably from a whole number. **Memory decimals** decides which totals do:
+
+| Memory decimals | 12.4 of 31.8 GiB RAM | 2.3 of 15.67 GiB VRAM |
+| --- | --- | --- |
+| **Exact VRAM total, rounded RAM total** (default) | `12.4/32G` | `2.3/15.7G` |
+| **Exact RAM and VRAM totals** | `12.4/31.8G` | `2.3/15.7G` |
+| **Whole numbers only** | `12/32G` | `2/16G` |
+
+Sizes under 4 GiB keep their decimals in every mode, because `0.4/0.5G` would
+otherwise read as `0/1G`.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -350,18 +365,35 @@ or GPU settings. Network rates come from local Windows interface counters,
 summed over connected physical adapters; no traffic is inspected. The mod does
 not collect disk activity, send telemetry or make internet requests.
 
+LibreHardwareMonitor publishes its readings through a web server on your
+computer. When the mod uses it, it asks `127.0.0.1` for the sensor list. That
+request stays on the computer, carries no user name or password and never follows
+a redirect. With **Automatic**, the mod sends it only while a temperature is
+missing from the sources that come first.
+
 ## Temperature providers
 
-**Automatic** fills CPU and GPU temperatures separately. It tries HWiNFO Shared
-Memory, then HWiNFO Gadget Registry, then the Windows fallback for any temperature
-that is still missing.
+**Automatic** fills CPU and GPU temperatures separately and takes each one from
+the first source that has it:
+
+| Order | CPU temperature | GPU temperature |
+| ---: | --- | --- |
+| 1 | HWiNFO Shared Memory | HWiNFO Shared Memory |
+| 2 | HWiNFO Gadget Registry | HWiNFO Gadget Registry |
+| 3 | LibreHardwareMonitor | Windows display driver (D3DKMT) |
+| 4 | Core Temp | LibreHardwareMonitor |
+| 5 | Windows ACPI thermal zones | |
+
+Every other choice reads only the source it names:
 
 | Temperature source | What it reads |
 | --- | --- |
-| **Automatic** | HWiNFO first, then Windows/driver readings for missing temperatures. |
+| **Automatic** | The order above. |
 | **HWiNFO automatic** | Shared Memory, then Gadget Registry. |
 | **HWiNFO Shared Memory** | `Global\HWiNFO_SENS_SM2` only. The shared-memory interface targets HWiNFO 7.0 or newer. |
 | **HWiNFO Gadget Registry** | `HKCU\Software\HWiNFO64\VSB` only. HWiNFO and Explorer must use the same Windows user. |
+| **LibreHardwareMonitor** | CPU and GPU temperatures from its web server on this computer. |
+| **Core Temp** | CPU temperature from its shared memory. Core Temp has no GPU temperature, so that field shows `--°C`. |
 | **Windows native** | GPU temperature from the selected display driver through D3DKMT; CPU fallback from Windows ACPI thermal zones through PDH. |
 | **Disabled** | Skips temperature collection and removes both temperature fields and their width. Usage, memory and enabled graphs keep working. |
 
@@ -371,12 +403,17 @@ processor-related sensor. They are not always the CPU package temperature.
 zone aggregation** uses their average by default, or the hottest zone if selected.
 The Windows CPU fallback stays unavailable if the system exposes no thermal zones.
 
-HWiNFO is optional and is not bundled with the mod. Automatic CPU matching
-prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or `CPU Package`; GPU matching
+HWiNFO, LibreHardwareMonitor and Core Temp are optional and are not bundled with
+the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or
+`CPU Package`. If LibreHardwareMonitor lists no package temperature, `Core Max`
+is next. Some older Ryzen and Threadripper processors list `Tctl` and `Tdie`
+separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching
 prefers `GPU Temperature` for the selected adapter. On a multi-GPU system, use
-the adapter and temperature filters if automatic matching picks the wrong sensor.
-If Windows has never supplied an adapter identity and no adapter filter is set,
-HWiNFO uses its generic GPU-temperature match.
+the adapter and temperature filters if automatic matching picks the wrong
+sensor. The temperature filters apply to HWiNFO and
+LibreHardwareMonitor. If Windows has never supplied an adapter identity and no
+adapter filter is set, HWiNFO uses its generic GPU-temperature match, and
+LibreHardwareMonitor is used only if it lists a single graphics card.
 
 An unavailable reading shows `--°C`. An old temperature is not kept as a current
 reading. One missing provider does not stop the other metrics.
@@ -390,6 +427,9 @@ then tries the remaining sources; missing temperatures in HWiNFO-only modes
 show `--°C`.
 Use Shared Memory when constant temperatures must remain available. A new
 Registry write restores readings, even if the selected temperature is unchanged.
+LibreHardwareMonitor readings expire after five seconds or three update
+intervals, whichever is longer. Core Temp publishes no timestamp, so the mod
+stops using its data after a minute without any change in it.
 
 ## Setting up HWiNFO temperatures
 
@@ -422,6 +462,56 @@ The [HWiNFO author's setup note](https://www.hwinfo.com/forum/threads/hwinfomoni
 explains the Gadget tab and the registry location. If the wrong sensor is chosen,
 set **CPU temperature sensor filter** or **GPU temperature sensor filter** to a
 distinctive part of its HWiNFO name. Otherwise, leave the filters empty.
+
+## Setting up LibreHardwareMonitor temperatures
+
+[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+is an open-source alternative without a 12-hour session limit. The mod reads it
+through its web server, which is off until you turn it on. Use version 0.9.5 or
+newer. Versions 0.9.3 and 0.9.4 also work, but they read CPU temperatures through
+the WinRing0 driver, which
+[Microsoft Defender reports as vulnerable](https://support.microsoft.com/windows/security/threat-malware-protection/microsoft-defender-antivirus-alert-vulnerabledriver-winnt-winring0)
+and can block.
+
+1. Run LibreHardwareMonitor. If it offers to install the PawnIO driver, accept:
+   CPU temperatures need it.
+2. Turn on **Options > Remote Web Server > Run**.
+3. Keep the mod on **Automatic**, or select **LibreHardwareMonitor** to use only
+   that program.
+4. To start it with Windows, turn on **Run On Windows Startup**, **Start
+   Minimized** and **Minimize To Tray** under **Options**.
+
+To check the server, open `http://127.0.0.1:8085/data.json` in a browser on the
+same computer. You should see text with the names of your sensors. If you don't:
+
+- If you changed the port in LibreHardwareMonitor, enter the same number in
+  **LibreHardwareMonitor port**.
+- If the page says **Bad Request - Invalid Hostname**, the server is bound to an
+  address of your local network. Open **Options > Remote Web Server > Interface /
+  Port** and choose `127.0.0.1` if it is listed, otherwise `0.0.0.0`, which means
+  every address of this computer and is the default. Version 0.9.4 lists neither
+  of them, so update it.
+- After changing the port or address, turn **Run** off and on again.
+- Leave authentication off. The mod does not send a user name or password.
+
+The mod matches a graphics card by its name. If LibreHardwareMonitor lists two
+identical cards, their names do not tell which one Windows uses, so the mod shows
+neither. Set **GPU temperature sensor filter** to the identifier of one of them,
+for example `gpu-nvidia/1`. Identifiers are the `SensorId` values on the page
+above.
+
+## Setting up Core Temp temperatures
+
+[Core Temp](https://www.alcpu.com/CoreTemp/) reads only the CPU. The mod shows its
+hottest core.
+
+1. Run Core Temp 1.21 or newer and keep it open. Earlier versions are affected
+   by CVE-2026-109836.
+2. Keep the mod on **Automatic**, or select **Core Temp** to use only that
+   program.
+
+The mod reads Core Temp's standard shared memory. It does not use the separate
+**Enable global shared memory (SNMP)** option.
 
 ## Settings guide
 
@@ -469,11 +559,13 @@ distinctive part of its HWiNFO name. Otherwise, leave the filters empty.
 | **Critical memory usage** | RAM/VRAM critical level; default: 90%. |
 | **GPU adapter filter** | Partial Windows adapter name. Empty selects the GPU with the most dedicated VRAM. |
 | **GPU memory type** | Automatic, Dedicated VRAM or Shared GPU memory. |
+| **Memory decimals** | How RAM and VRAM sizes are rounded. By default VRAM totals are exact and RAM totals show the installed size. See Metrics and alerts. |
 | **Temperature source** | The provider modes listed above; default: Automatic. |
+| **LibreHardwareMonitor port** | Port of its web server, 1-65535; default: 8085. An invalid number means the default. |
 | **Windows thermal zone filter** | Partial zone name for the Windows CPU fallback. |
 | **Windows thermal zone aggregation** | Average or Hottest; default: Average. |
-| **CPU temperature sensor filter** | Partial HWiNFO CPU sensor name. |
-| **GPU temperature sensor filter** | Partial HWiNFO GPU sensor name. |
+| **CPU temperature sensor filter** | Partial HWiNFO or LibreHardwareMonitor CPU sensor name. |
+| **GPU temperature sensor filter** | Partial HWiNFO or LibreHardwareMonitor GPU sensor name, or a LibreHardwareMonitor identifier such as `gpu-nvidia/1`. |
 
 Manual text, graph and alert colors apply when adaptive colors are off. A critical
 threshold is kept above its warning threshold. Alerts only change the display.
@@ -482,8 +574,9 @@ threshold is kept above its warning threshold. Alerts only change the display.
 
 | What you see | What to check |
 | --- | --- |
-| Temperature stays at `--°C` | Windows may not expose that sensor. Configure HWiNFO and confirm it is running. Leave Automatic mode on. |
-| HWiNFO stops after about 12 hours | Re-enable Shared Memory, use Gadget Registry or let Automatic use Windows readings. |
+| Temperature stays at `--°C` | Windows may not expose that sensor. Set up HWiNFO, LibreHardwareMonitor or Core Temp and confirm it is running. Leave Automatic mode on. |
+| LibreHardwareMonitor is running, but its temperatures are missing | Turn on Options > Remote Web Server > Run and open `http://127.0.0.1:8085/data.json`. Check the port and network address, and turn authentication off. If only the CPU temperature is missing, restart the program and accept the PawnIO driver. The Windhawk log names the reason. |
+| HWiNFO stops after about 12 hours | Re-enable Shared Memory, use Gadget Registry, switch to LibreHardwareMonitor or Core Temp, or let Automatic use Windows readings. |
 | GPU temperature belongs to another card | Set GPU adapter filter, then GPU temperature sensor filter if needed. |
 | GPU or VRAM stays at `--` after a driver update | Allow up to one minute for adapter refresh or a fresh-counter probe, plus a few samples to establish a baseline. Check the Windhawk log; reload the mod if Windows still supplies no valid readings. |
 | Integrated-GPU memory looks too large | Automatic shows the Windows shared-memory limit. Select Dedicated VRAM only if you want the reserved carve-out. |
@@ -497,7 +590,8 @@ threshold is kept above its warning threshold. Alerts only change the display.
 | Another taskbar mod overlaps it | Only discoverable XAML bounds are mapped. Custom drawing or separate windows may need a different position or a compatibility fix. |
 
 The Windhawk log records provider changes, adapter selection, counter recovery,
-placement errors and sensor mismatches. It does not print every sample.
+placement errors, sensor mismatches and why LibreHardwareMonitor cannot be read.
+It does not print every sample.
 
 ## Compatibility
 
@@ -507,6 +601,9 @@ ARM64 builds pass; ARM64 hardware has not been checked.
 
 Placement and editing pass isolated XAML and native preview tests. Physical
 secondary displays and mixed-DPI transfers have not been checked in Explorer.
+
+LibreHardwareMonitor and Core Temp support is covered by isolated tests with
+sample data. It has not been checked with the running programs.
 
 The normal widget uses native taskbar XAML. Move mode uses a temporary Win32
 window. It does not use XAML Diagnostics. Display changes recheck the target even
@@ -525,6 +622,10 @@ by Michael Maltsev (`m417z`). Native GPU temperature collection follows his
 Secondary-taskbar discovery is adapted from
 [Taskbar Fluent Media Player](https://github.com/Salyts/Taskbar-Fluent-Media-Player)
 by Salyts.
+
+[Cristian Figueiredo dos Santos](https://github.com/eusouocristian)
+(`eusouocristian`) proposed LibreHardwareMonitor and Core Temp support and wrote
+its first version.
 
 Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-info/blob/main/LICENSE).
 */
@@ -719,8 +820,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - gpuAdapter: ""
   $name: GPU adapter filter
   $name:uk-UA: Відеокарта
-  $description: "Optional partial Windows adapter name for multi-GPU systems. Empty selects the adapter with the most dedicated VRAM. GPU usage, VRAM and automatic HWiNFO matching follow this adapter."
-  $description:uk-UA: "Необовязкова частина назви адаптера Windows для систем із кількома GPU. Порожнє значення вибирає адаптер з найбільшим обсягом VRAM. Навантаження, VRAM і автоматичний вибір HWiNFO привязуються до цього адаптера."
+  $description: "Optional partial Windows adapter name for multi-GPU systems. Empty selects the adapter with the most dedicated VRAM. GPU usage, VRAM and the automatic choice of a temperature sensor follow this adapter."
+  $description:uk-UA: "Необов'язкова частина назви адаптера Windows для систем із кількома GPU. Порожнє значення вибирає адаптер з найбільшим обсягом VRAM. Навантаження, VRAM і автоматичний вибір датчика температури прив'язані до цього адаптера."
 
 - gpuMemoryMode: auto
   $name: GPU memory type
@@ -736,16 +837,32 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   - dedicated: Виділена VRAM
   - shared: Спільна GPU-пам'ять
 
+- memoryDecimals: vram
+  $name: Memory decimals
+  $name:uk-UA: Десяткові знаки пам'яті
+  $description: "How used and total memory are written. Windows does not count the part of RAM reserved for hardware, so a computer with 32 GB can report 31.8. Sizes under 4 GiB keep their decimals in every mode."
+  $description:uk-UA: "Як показувати зайняту й загальну пам'ять. Windows не враховує частину RAM, зарезервовану для обладнання, тому комп'ютер із 32 ГБ може повідомляти 31.8. Обсяги до 4 ГіБ зберігають десяткові знаки в кожному режимі."
+  $options:
+  - vram: Exact VRAM total, rounded RAM total (12.4/32G, 2.3/15.7G)
+  - both: Exact RAM and VRAM totals (12.4/31.8G, 2.3/15.7G)
+  - none: Whole numbers only (12/32G, 2/16G)
+  $options:uk-UA:
+  - vram: Точний обсяг VRAM, округлений обсяг RAM (12.4/32G, 2.3/15.7G)
+  - both: Точні обсяги RAM і VRAM (12.4/31.8G, 2.3/15.7G)
+  - none: Лише цілі числа (12/32G, 2/16G)
+
 - temperatureSource: auto
   $name: Temperature source
   $name:uk-UA: Джерело температури
-  $description: "Automatic is recommended: it tries both HWiNFO interfaces, then Windows D3DKMT for a missing GPU reading and Windows thermal zones for a missing CPU reading. Disabled hides both temperature fields and frees their space. HWiNFO is optional but must be running and configured as explained on the Details page."
-  $description:uk-UA: "Рекомендовано Автоматично: режим перевіряє обидва інтерфейси HWiNFO, потім Windows D3DKMT для відсутньої температури GPU та термозони Windows для CPU. Вимкнено приховує обидва поля температури та звільняє їхнє місце. HWiNFO необовязковий, але має працювати й бути налаштований за інструкцією на сторінці Деталі."
+  $description: "Automatic is recommended. It reads HWiNFO first. A missing GPU temperature then comes from Windows or LibreHardwareMonitor, a missing CPU temperature from LibreHardwareMonitor, Core Temp or Windows thermal zones. Every other choice reads only the source it names. Core Temp has no GPU temperature, so that field shows --°C. Disabled hides both temperature fields and frees their space. The Details page explains how to set up each program."
+  $description:uk-UA: "Рекомендовано Автоматично. Спочатку мод читає HWiNFO. Якщо немає температури GPU, він бере її з Windows або LibreHardwareMonitor, а температуру CPU - з LibreHardwareMonitor, Core Temp або термозон Windows. Кожен інший варіант читає лише вказане джерело. Core Temp не має температури GPU, тому в її полі буде --°C. Вимкнено приховує обидва поля температури та звільняє їхнє місце. Як налаштувати кожну програму, описано на сторінці Деталі."
   $options:
   - auto: Automatic
   - hwinfoAuto: HWiNFO automatic
   - sharedMemory: HWiNFO Shared Memory
   - gadgetRegistry: HWiNFO Gadget Registry
+  - libreHardwareMonitor: LibreHardwareMonitor
+  - coreTemp: Core Temp (CPU only)
   - windowsNative: Windows native (ACPI CPU + D3DKMT GPU)
   - disabled: Disabled
   $options:uk-UA:
@@ -753,8 +870,16 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   - hwinfoAuto: HWiNFO автоматично
   - sharedMemory: HWiNFO Shared Memory
   - gadgetRegistry: HWiNFO Gadget Registry
+  - libreHardwareMonitor: LibreHardwareMonitor
+  - coreTemp: Core Temp (лише CPU)
   - windowsNative: Системні датчики Windows (ACPI CPU + D3DKMT GPU)
   - disabled: Вимкнено
+
+- libreHardwareMonitorPort: 8085
+  $name: LibreHardwareMonitor port
+  $name:uk-UA: Порт LibreHardwareMonitor
+  $description: "Port of the web server in LibreHardwareMonitor, from 1 to 65535. Change it only if you changed it there. The mod connects only to this computer. An invalid number means 8085."
+  $description:uk-UA: "Порт вебсервера LibreHardwareMonitor, від 1 до 65535. Змінюйте його, лише якщо змінили порт у самій програмі. Мод підключається тільки до цього комп'ютера. Якщо число некоректне, використовується 8085."
 
 - windowsThermalZoneFilter: ""
   $name: Windows thermal zone filter
@@ -777,14 +902,14 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - cpuTempSensor: ""
   $name: CPU temperature sensor filter
   $name:uk-UA: Датчик температури CPU
-  $description: "Optional partial HWiNFO sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, or CPU Package. Set this only when automatic selection chooses the wrong sensor."
-  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die або CPU Package. Заповнюйте лише коли автоматично вибрано не той датчик."
+  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, or CPU Package. Set this only when automatic selection chooses the wrong sensor. The filter is not used for Core Temp and Windows."
+  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die або CPU Package. Заповнюйте лише коли автоматично вибрано не той датчик. Для Core Temp і Windows фільтр не використовується."
 
 - gpuTempSensor: ""
   $name: GPU temperature sensor filter
   $name:uk-UA: Датчик температури GPU
-  $description: "Optional partial HWiNFO sensor name. Empty automatically selects GPU Temperature for the selected Windows adapter. Set this only when automatic selection chooses the wrong sensor."
-  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO. Порожнє значення автоматично вибирає GPU Temperature для вибраного адаптера Windows. Заповнюйте лише коли автоматично вибрано не той датчик."
+  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects the GPU temperature of the selected Windows adapter. Set this only when automatic selection chooses the wrong sensor or two identical cards have to be told apart: LibreHardwareMonitor also accepts an identifier such as gpu-nvidia/1."
+  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає температуру GPU вибраного адаптера Windows. Заповнюйте, лише коли автоматично вибрано не той датчик або треба розрізнити дві однакові відеокарти: для LibreHardwareMonitor підходить і ідентифікатор, наприклад gpu-nvidia/1."
 */
 // ==/WindhawkModSettings==
 
@@ -875,6 +1000,18 @@ constexpr wchar_t kDefaultCriticalColor[] = L"#FFFF6B6B";
 constexpr wchar_t kLightGraphColor[] = L"#FF005FB8";
 constexpr wchar_t kLightWarningColor[] = L"#FF8A4B00";
 constexpr wchar_t kLightCriticalColor[] = L"#FFC42B1C";
+// The size of an answer grows with the number of sensors; a large workstation
+// stays well below one megabyte.
+constexpr size_t kLhmMaximumResponseBytes = 4 * 1024 * 1024;
+constexpr size_t kLhmMaximumHeadBytes = 16 * 1024;
+constexpr size_t kLhmMaximumNodes = 32768;
+constexpr size_t kLhmMaximumTemperatures = 1024;
+constexpr size_t kLhmMaximumTextBytes = 512;  // Of one name, value or key.
+constexpr unsigned kLhmMaximumJsonDepth = 64;
+constexpr int kDefaultLhmPort = 8085;
+// A reading is requested this long before the sample that shows it.
+constexpr auto kLhmRequestLead = std::chrono::milliseconds(500);
+constexpr auto kLhmRequestTimeout = std::chrono::seconds(3);
 constexpr uint32_t kHwInfoSignature = 0x53695748;  // "HWiS"
 constexpr uint32_t kHwInfoTemperatureType = 1;
 
@@ -883,6 +1020,8 @@ enum class TemperatureSource {
     HwInfoAuto,
     SharedMemory,
     GadgetRegistry,
+    LibreHardwareMonitor,
+    CoreTemp,
     WindowsNative,
     Disabled,
 };
@@ -890,6 +1029,13 @@ enum class TemperatureSource {
 enum class ThermalZoneAggregation {
     Average,
     Hottest,
+};
+
+// Which memory totals keep a fraction; None also rounds the used amount.
+enum class MemoryDecimals {
+    Vram,
+    Both,
+    None,
 };
 
 enum class GpuMemoryMode {
@@ -902,6 +1048,8 @@ enum class TemperatureProvider {
     None,
     HwInfoSharedMemory,
     HwInfoGadgetRegistry,
+    CoreTempSharedMemory,
+    LibreHardwareMonitor,
     WindowsD3dkmt,
     WindowsThermalZones,
 };
@@ -923,9 +1071,11 @@ struct ModSettings {
     ThermalZoneAggregation windowsThermalZoneAggregation =
         ThermalZoneAggregation::Average;
     GpuMemoryMode gpuMemoryMode = GpuMemoryMode::Auto;
+    MemoryDecimals memoryDecimals = MemoryDecimals::Vram;
     int width = 410;
     int leftOffset = 10;
     int monitor = 1;
+    int lhmPort = kDefaultLhmPort;
     bool adaptiveColors = true;
     bool reserveSpace = false;
     bool showNetwork = false;
@@ -1164,6 +1314,12 @@ TemperatureSource ParseTemperatureSource(const std::wstring& value) {
     if (value == L"gadgetRegistry") {
         return TemperatureSource::GadgetRegistry;
     }
+    if (value == L"libreHardwareMonitor") {
+        return TemperatureSource::LibreHardwareMonitor;
+    }
+    if (value == L"coreTemp") {
+        return TemperatureSource::CoreTemp;
+    }
     if (value == L"windowsNative") {
         return TemperatureSource::WindowsNative;
     }
@@ -1173,10 +1329,24 @@ TemperatureSource ParseTemperatureSource(const std::wstring& value) {
     return TemperatureSource::Auto;
 }
 
+int ParseLhmPort(int value) {
+    return value >= 1 && value <= 65535 ? value : kDefaultLhmPort;
+}
+
 ThermalZoneAggregation ParseThermalZoneAggregation(
     const std::wstring& value) {
     return value == L"hottest" ? ThermalZoneAggregation::Hottest
                                 : ThermalZoneAggregation::Average;
+}
+
+MemoryDecimals ParseMemoryDecimals(const std::wstring& value) {
+    if (value == L"both") {
+        return MemoryDecimals::Both;
+    }
+    if (value == L"none") {
+        return MemoryDecimals::None;
+    }
+    return MemoryDecimals::Vram;
 }
 
 GpuMemoryMode ParseGpuMemoryMode(const std::wstring& value) {
@@ -1200,8 +1370,12 @@ void LoadSettings() {
     settings.gpuAdapter = GetStringSetting(L"gpuAdapter");
     settings.gpuMemoryMode =
         ParseGpuMemoryMode(GetStringSetting(L"gpuMemoryMode"));
+    settings.memoryDecimals =
+        ParseMemoryDecimals(GetStringSetting(L"memoryDecimals"));
     settings.temperatureSource =
         ParseTemperatureSource(GetStringSetting(L"temperatureSource"));
+    settings.lhmPort =
+        ParseLhmPort(Wh_GetIntSetting(L"libreHardwareMonitorPort"));
     settings.cpuTempSensor = GetStringSetting(L"cpuTempSensor");
     settings.gpuTempSensor = GetStringSetting(L"gpuTempSensor");
     settings.windowsThermalZoneFilter =
@@ -1359,6 +1533,11 @@ int CpuTemperatureScore(const std::wstring& sensorName,
     }
     if (Contains(reading, L"temperature")) {
         return 400;
+    }
+    if (Contains(reading, L"tdie")) {
+        // Older Ryzen and Threadripper models list Tdie next to Tctl, which
+        // some of them raise by 10-27 °C. Prefer the real temperature.
+        return 150;
     }
 
     // Gadget labels follow the selected HWiNFO UI language. A temperature
@@ -1781,37 +1960,53 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
         g_hwInfoSharedMemoryCache.gpuAdapter = std::move(gpuAdapter);
     }
 
-    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE,
+    // HWiNFO waits for this mutex, so it must also be released when copying the
+    // tables throws.
+    struct Access {
+        HANDLE mapping = nullptr;
+        HANDLE mutex = nullptr;
+        bool mutexOwned = false;
+        void* view = nullptr;
+        ~Access() { Close(); }
+        void Close() {
+            if (view) {
+                UnmapViewOfFile(view);
+            }
+            if (mutexOwned) {
+                ReleaseMutex(mutex);
+            }
+            if (mutex) {
+                CloseHandle(mutex);
+            }
+            if (mapping) {
+                CloseHandle(mapping);
+            }
+            mapping = mutex = nullptr;
+            mutexOwned = false;
+            view = nullptr;
+        }
+    } access;
+    access.mapping = OpenFileMappingW(FILE_MAP_READ, FALSE,
                                       L"Global\\HWiNFO_SENS_SM2");
-    if (!mapping) {
+    if (!access.mapping) {
         return;
     }
 
-    HANDLE mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
+    access.mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
                               L"Global\\HWiNFO_SM2_MUTEX");
-    bool mutexOwned = false;
-    if (mutex) {
-        DWORD waitResult = WaitForSingleObject(mutex, 50);
-        if (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_ABANDONED) {
-            mutexOwned = true;
-        } else {
-            CloseHandle(mutex);
-            CloseHandle(mapping);
+    if (access.mutex) {
+        DWORD waitResult = WaitForSingleObject(access.mutex, 50);
+        if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_ABANDONED) {
             return;
         }
+        access.mutexOwned = true;
     }
 
-    void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    if (!view) {
-        if (mutexOwned) {
-            ReleaseMutex(mutex);
-        }
-        if (mutex) {
-            CloseHandle(mutex);
-        }
-        CloseHandle(mapping);
+    access.view = MapViewOfFile(access.mapping, FILE_MAP_READ, 0, 0, 0);
+    if (!access.view) {
         return;
     }
+    const void* view = access.view;
 
     std::vector<HwInfoSensorPrefix> sensors;
     std::vector<HwInfoReadingPrefix> readings;
@@ -1922,7 +2117,7 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
                     fullScanCopied = true;
                 }
 
-                if (!mutexOwned) {
+                if (!access.mutexOwned) {
                     HwInfoHeader verificationHeader{};
                     std::memcpy(&verificationHeader, view,
                                 sizeof(verificationHeader));
@@ -1955,14 +2150,7 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
         }
     }
 
-    UnmapViewOfFile(view);
-    if (mutexOwned) {
-        ReleaseMutex(mutex);
-    }
-    if (mutex) {
-        CloseHandle(mutex);
-    }
-    CloseHandle(mapping);
+    access.Close();
 
     unixSeconds = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2406,6 +2594,9 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
         g_hwInfoGadgetRegistryCache.nextFullScan = now + kHwInfoUnavailableRetryInterval;
         return;
     }
+    // Close the key even if building one of the strings throws.
+    std::unique_ptr<std::remove_pointer_t<HKEY>, decltype(&RegCloseKey)> owner(
+        key, RegCloseKey);
     // Registry has no polling heartbeat: unchanged values may not be rewritten.
     // Bound the last key write's age so retained values cannot stay live forever.
     auto written = ReadRegistryWriteTime(key);
@@ -2413,7 +2604,6 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
     GetSystemTimeAsFileTime(&wallNow);
     if (!written || !HwInfoRegistryPublicationIsFresh(
             *written, FileTimeValue(wallNow), now, g_hwInfoGadgetRegistryCache)) {
-        RegCloseKey(key);
         return;
     }
     MetricsSnapshot candidate = snapshot;
@@ -2421,7 +2611,7 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
     ReadHwInfoGadgetRegistryValues(key, candidate, settings, gpuAdapterName,
                                     candidateDiagnostics, now);
     auto verifiedWrite = ReadRegistryWriteTime(key);
-    RegCloseKey(key);
+    owner.reset();
     GetSystemTimeAsFileTime(&wallNow);
     // A concurrent writer can reorder Sensor/Label/Value entries while we read.
     // Discard that attempt and leave any previously supplied SM values intact.
@@ -2438,6 +2628,1400 @@ void ReadWindowsThermalZones(MetricsSnapshot& snapshot,
                              const ModSettings& settings);
 void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
                                const ModSettings& settings);
+
+// Beginning of the shared memory block described in Core Temp's developer
+// documentation. The older and the current mapping share this part.
+#pragma pack(push, 1)
+struct CoreTempSharedData {
+    uint32_t uiLoad[256];
+    uint32_t uiTjMax[128];
+    uint32_t uiCoreCnt;  // Cores in each processor.
+    uint32_t uiCPUCnt;
+    float fTemp[256];
+    float fVID;
+    float fCPUSpeed;
+    float fFSBSpeed;
+    float fMultiplier;
+    char sCPUName[100];
+    uint8_t ucFahrenheit;
+    uint8_t ucDeltaToTjMax;
+};
+#pragma pack(pop)
+static_assert(sizeof(CoreTempSharedData) == 2686);
+
+struct CoreTempPublication {
+    CoreTempSharedData data{};
+    SampleTime lastChange{};
+};
+std::optional<CoreTempPublication> g_coreTempPublication;
+constexpr auto kCoreTempPublicationLifetime = std::chrono::seconds(60);
+
+std::optional<double> CoreTempCpuTemperature(const CoreTempSharedData& data) {
+    uint64_t coreCount = uint64_t{data.uiCoreCnt} * data.uiCPUCnt;
+    if (coreCount == 0 || coreCount > std::size(data.fTemp) ||
+        data.uiCPUCnt > std::size(data.uiTjMax) || data.ucFahrenheit > 1 ||
+        data.ucDeltaToTjMax > 1) {
+        return std::nullopt;
+    }
+
+    std::optional<double> hottest;
+    bool anyReading = false;
+    for (size_t i = 0; i < coreCount; ++i) {
+        double value = data.fTemp[i];
+        if (!std::isfinite(value) || value < 0.0) {
+            continue;
+        }
+        anyReading |= value > 0.0;
+        std::optional<double> celsius;
+        if (data.ucDeltaToTjMax) {
+            // The value is the distance to TjMax. Without a limit it says
+            // nothing about the temperature itself.
+            double tjMax = data.uiTjMax[i / data.uiCoreCnt];
+            if (tjMax <= 0.0) {
+                continue;
+            }
+            if (data.ucFahrenheit) {
+                // Versions before 1.20.1 left TjMax in Celsius. The two ranges
+                // do not overlap: 60-125 °C is 140-257 °F.
+                if (tjMax > 130.0) {
+                    tjMax = (tjMax - 32.0) * 5.0 / 9.0;
+                }
+                value *= 5.0 / 9.0;
+            }
+            celsius = NormalizeTemperature(tjMax - value, L"C");
+        } else {
+            celsius = NormalizeTemperature(value,
+                                           data.ucFahrenheit ? L"F" : L"C");
+        }
+        if (celsius && *celsius > 0.0) {
+            hottest = std::max(hottest.value_or(0.0), *celsius);
+        }
+    }
+    // A single zero distance is a core at its limit, but a block with nothing
+    // except zeros has not been filled yet.
+    return anyReading ? hottest : std::nullopt;
+}
+
+std::optional<CoreTempSharedData> CopyCoreTempSharedData(PCWSTR name) {
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!mapping) {
+        return std::nullopt;
+    }
+    std::optional<CoreTempSharedData> result;
+    if (const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0)) {
+        MEMORY_BASIC_INFORMATION memoryInfo{};
+        if (VirtualQuery(view, &memoryInfo, sizeof(memoryInfo)) &&
+            memoryInfo.BaseAddress == view &&
+            memoryInfo.RegionSize >= sizeof(CoreTempSharedData)) {
+            std::memcpy(&result.emplace(), view, sizeof(CoreTempSharedData));
+        }
+        UnmapViewOfFile(view);
+    }
+    CloseHandle(mapping);
+    return result;
+}
+
+void ReadCoreTempSharedMemory(MetricsSnapshot& snapshot,
+                              SampleTime now = SampleTime::clock::now()) {
+    // The documented names, current block first. Core Temp creates them in the
+    // session of the signed-in user, which is also Explorer's.
+    for (PCWSTR name : {L"CoreTempMappingObjectEx", L"CoreTempMappingObject"}) {
+        auto data = CopyCoreTempSharedData(name);
+        if (!data) {
+            continue;
+        }
+        auto temperature = CoreTempCpuTemperature(*data);
+        if (!temperature) {
+            continue;
+        }
+        // The block has no timestamp and stays readable after Core Temp exits
+        // while another program holds it. Core loads and clocks keep changing
+        // on a live system, so a block that never does is abandoned.
+        if (!g_coreTempPublication ||
+            std::memcmp(&g_coreTempPublication->data, &*data, sizeof(*data)) !=
+                0) {
+            g_coreTempPublication = {*data, now};
+        }
+        if (now - g_coreTempPublication->lastChange <=
+            kCoreTempPublicationLifetime) {
+            snapshot.cpuTemp = *temperature;
+            snapshot.cpuTempProvider =
+                TemperatureProvider::CoreTempSharedMemory;
+        }
+        return;
+    }
+}
+
+// LibreHardwareMonitor publishes its sensor tree as JSON through a web server
+// that the user turns on. The client below runs on its own thread: it talks to
+// 127.0.0.1 only, sends one plain GET without credentials, never follows a
+// redirect, and gives up on the whole exchange after a fixed time. The metrics
+// thread only copies the last good reading.
+
+struct LhmNode {
+    std::wstring text;
+    std::wstring value;
+    std::wstring rawText;
+    std::optional<double> rawNumber;
+    std::wstring sensorId;
+    std::wstring hardwareId;
+    std::wstring type;
+    std::vector<LhmNode> children;
+};
+
+std::wstring Utf8ToWide(std::string_view value) {
+    int size = static_cast<int>(value.size());
+    int length = MultiByteToWideChar(CP_UTF8, 0, value.data(), size, nullptr, 0);
+    std::wstring result(static_cast<size_t>(std::max(length, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.data(), size, result.data(), length);
+    return result;
+}
+
+// Strict JSON with limits on depth, node count and text length. Only the fields
+// of LhmNode are kept; everything else is checked and skipped.
+class LhmJsonParser {
+  public:
+    explicit LhmJsonParser(std::string_view text) : text_(text) {}
+
+    std::optional<LhmNode> Parse() {
+        LhmNode root;
+        SkipSpace();
+        if (!ParseNode(root, 1)) {
+            return std::nullopt;
+        }
+        SkipSpace();
+        if (position_ != text_.size()) {
+            return std::nullopt;
+        }
+        return root;
+    }
+
+  private:
+    char Peek() const {
+        return position_ < text_.size() ? text_[position_] : '\0';
+    }
+    bool Take(char expected) {
+        if (position_ >= text_.size() || text_[position_] != expected) {
+            return false;
+        }
+        ++position_;
+        return true;
+    }
+    bool TakeWord(std::string_view word) {
+        if (!text_.substr(position_).starts_with(word)) {
+            return false;
+        }
+        position_ += word.size();
+        return true;
+    }
+    void SkipSpace() {
+        while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r' ||
+               Peek() == '\n') {
+            ++position_;
+        }
+    }
+
+    // Calls item() for each element between the brackets.
+    template <typename Item>
+    bool ParseSequence(char open, char close, unsigned depth, Item item) {
+        if (depth > kLhmMaximumJsonDepth || !Take(open)) {
+            return false;
+        }
+        SkipSpace();
+        if (Take(close)) {
+            return true;
+        }
+        for (;;) {
+            SkipSpace();
+            if (!item()) {
+                return false;
+            }
+            SkipSpace();
+            if (Take(close)) {
+                return true;
+            }
+            if (!Take(',')) {
+                return false;
+            }
+        }
+    }
+
+    template <typename Member>
+    bool ParseObject(unsigned depth, Member member) {
+        return ParseSequence('{', '}', depth, [&] {
+            std::string key;
+            if (!ParseString(&key)) {
+                return false;
+            }
+            SkipSpace();
+            if (!Take(':')) {
+                return false;
+            }
+            SkipSpace();
+            return member(key);
+        });
+    }
+
+    bool ParseNode(LhmNode& node, unsigned depth) {
+        if (++nodes_ > kLhmMaximumNodes) {
+            return false;
+        }
+        return ParseObject(depth, [&](const std::string& key) {
+            if (key == "Children" && Peek() == '[') {
+                node.children.clear();
+                return ParseSequence('[', ']', depth + 1, [&] {
+                    return ParseNode(node.children.emplace_back(), depth + 2);
+                });
+            }
+            if (key == "RawValue" && Peek() != '"') {
+                return ParseValue(depth + 1, &node.rawNumber);
+            }
+            std::wstring* field = key == "Text"         ? &node.text
+                                  : key == "Value"      ? &node.value
+                                  : key == "RawValue"   ? &node.rawText
+                                  : key == "SensorId"   ? &node.sensorId
+                                  : key == "HardwareId" ? &node.hardwareId
+                                  : key == "Type"       ? &node.type
+                                                        : nullptr;
+            if (!field || Peek() != '"') {
+                return ParseValue(depth + 1);
+            }
+            std::string value;
+            if (!ParseString(&value)) {
+                return false;
+            }
+            *field = Utf8ToWide(value);
+            return true;
+        });
+    }
+
+    // Any value. A number is stored when the caller asks for it.
+    bool ParseValue(unsigned depth, std::optional<double>* number = nullptr) {
+        switch (Peek()) {
+            case '{':
+                return ParseObject(depth, [&](const std::string&) {
+                    return ParseValue(depth + 1);
+                });
+            case '[':
+                return ParseSequence('[', ']', depth,
+                                     [&] { return ParseValue(depth + 1); });
+            case '"':
+                return ParseString(nullptr);
+            case 't':
+                return TakeWord("true");
+            case 'f':
+                return TakeWord("false");
+            case 'n':
+                return TakeWord("null");
+            default:
+                return ParseNumber(number);
+        }
+    }
+
+    bool TakeDigits() {
+        size_t start = position_;
+        while (Peek() >= '0' && Peek() <= '9') {
+            ++position_;
+        }
+        return position_ > start;
+    }
+
+    bool ParseNumber(std::optional<double>* number) {
+        size_t start = position_;
+        Take('-');
+        if (!Take('0') && !TakeDigits()) {
+            return false;
+        }
+        if (Take('.') && !TakeDigits()) {
+            return false;
+        }
+        if (Take('e') || Take('E')) {
+            if (!Take('+')) {
+                Take('-');
+            }
+            if (!TakeDigits()) {
+                return false;
+            }
+        }
+        if (number) {
+            double value = 0;
+            auto result = std::from_chars(text_.data() + start,
+                                          text_.data() + position_, value);
+            if (result.ec == std::errc{}) {
+                *number = value;
+            }
+        }
+        return true;
+    }
+
+    std::optional<uint32_t> ParseHex4() {
+        if (text_.size() - position_ < 4) {
+            return std::nullopt;
+        }
+        uint32_t value = 0;
+        const char* start = text_.data() + position_;
+        auto result = std::from_chars(start, start + 4, value, 16);
+        if (result.ec != std::errc{} || result.ptr != start + 4) {
+            return std::nullopt;
+        }
+        position_ += 4;
+        return value;
+    }
+
+    // The digits after "\u". Half of a surrogate pair and U+0000 become the
+    // replacement character, so a name stays printable text.
+    bool ParseUnicodeEscape(std::string* output) {
+        auto code = ParseHex4();
+        if (!code) {
+            return false;
+        }
+        uint32_t value = *code;
+        if (value >= 0xD800 && value < 0xDC00 &&
+            text_.substr(position_).starts_with("\\u")) {
+            size_t second = position_;
+            position_ += 2;
+            auto low = ParseHex4();
+            if (!low) {
+                return false;
+            }
+            if (*low >= 0xDC00 && *low < 0xE000) {
+                value = 0x10000 + ((value - 0xD800) << 10) + (*low - 0xDC00);
+            } else {
+                position_ = second;
+            }
+        }
+        if (value == 0 || (value >= 0xD800 && value < 0xE000)) {
+            value = 0xFFFD;
+        }
+        if (!output) {
+            return true;
+        }
+        if (value < 0x80) {
+            output->push_back(static_cast<char>(value));
+            return true;
+        }
+        int following = value < 0x800 ? 1 : value < 0x10000 ? 2 : 3;
+        constexpr uint8_t kLeadingBits[] = {0, 0xC0, 0xE0, 0xF0};
+        output->push_back(static_cast<char>(kLeadingBits[following] |
+                                            (value >> (6 * following))));
+        while (following-- > 0) {
+            output->push_back(
+                static_cast<char>(0x80 | ((value >> (6 * following)) & 0x3F)));
+        }
+        return true;
+    }
+
+    // Text beyond the limit is checked but not kept.
+    bool ParseString(std::string* text) {
+        if (!Take('"')) {
+            return false;
+        }
+        while (position_ < text_.size()) {
+            std::string* output =
+                text && text->size() < kLhmMaximumTextBytes ? text : nullptr;
+            char character = text_[position_++];
+            if (character == '"') {
+                return true;
+            }
+            if (static_cast<uint8_t>(character) < 0x20) {
+                return false;
+            }
+            if (character == '\\') {
+                constexpr std::string_view kEscapes = "\"\\/bfnrt";
+                constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
+                char escape = Peek();
+                ++position_;
+                if (escape == 'u') {
+                    if (!ParseUnicodeEscape(output)) {
+                        return false;
+                    }
+                    continue;
+                }
+                size_t index = kEscapes.find(escape);
+                if (index == std::string_view::npos) {
+                    return false;
+                }
+                character = kMeanings[index];
+            }
+            if (output) {
+                output->push_back(character);
+            }
+        }
+        return false;
+    }
+
+    std::string_view text_;
+    size_t position_ = 0;
+    size_t nodes_ = 0;
+};
+
+struct LhmTemperatureSensor {
+    std::wstring label;
+    std::wstring id;
+    std::optional<double> celsius;
+};
+
+struct LhmHardware {
+    std::wstring name;
+    std::wstring id;
+    std::vector<LhmTemperatureSensor> sensors;
+};
+
+std::optional<double> LhmTemperature(const LhmNode& sensor) {
+    // Raw values are Celsius regardless of the unit shown in the program:
+    // numbers in new versions, formatted text before that. The oldest versions
+    // have only the shown text, with the unit and the decimal separator of the
+    // user's choice.
+    std::optional<double> value;
+    if (sensor.rawNumber) {
+        value = NormalizeTemperature(*sensor.rawNumber, L"C");
+    } else {
+        value = NormalizeRegistryTemperature(sensor.rawText, sensor.rawText);
+        if (!value) {
+            value = NormalizeRegistryTemperature(sensor.value, sensor.value);
+        }
+    }
+    // Zero is what LibreHardwareMonitor shows for a sensor it could not read.
+    return value && *value > 0.0 ? value : std::nullopt;
+}
+
+// False when there are more temperatures than any computer has.
+bool CollectLhmTemperatures(const LhmNode& node,
+                            const LhmNode* parent,
+                            const LhmNode* grandparent,
+                            const LhmNode* hardware,
+                            std::vector<LhmHardware>& result,
+                            size_t& count) {
+    if (!node.hardwareId.empty()) {
+        hardware = &node;
+    }
+    if (node.type == L"Temperature" && !node.sensorId.empty()) {
+        if (++count > kLhmMaximumTemperatures) {
+            return false;
+        }
+        // "/amdcpu/0/temperature/2" belongs to the hardware "/amdcpu/0". Versions
+        // before 0.9.5 don't mark the hardware node itself: it holds the group
+        // of temperatures, so it is two levels above the sensor.
+        size_t end = node.sensorId.rfind(L'/');
+        if (end != std::wstring::npos && end > 0) {
+            end = node.sensorId.rfind(L'/', end - 1);
+        }
+        const LhmNode* owner = hardware ? hardware
+                               : grandparent ? grandparent
+                                             : parent;
+        std::wstring_view name =
+            owner ? std::wstring_view(owner->text) : std::wstring_view();
+        std::wstring_view id = std::wstring_view(node.sensorId).substr(0, end);
+        if (result.empty() || result.back().name != name ||
+            result.back().id != id) {
+            result.push_back({std::wstring(name), std::wstring(id), {}});
+        }
+        result.back().sensors.push_back(
+            {node.text, node.sensorId, LhmTemperature(node)});
+    }
+    for (const LhmNode& child : node.children) {
+        if (!CollectLhmTemperatures(child, &node, parent, hardware, result,
+                                    count)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::vector<LhmHardware>> ParseLhmTemperatures(
+    std::string_view json) {
+    auto root = LhmJsonParser(json).Parse();
+    if (!root) {
+        return std::nullopt;
+    }
+    std::vector<LhmHardware> result;
+    size_t count = 0;
+    if (!CollectLhmTemperatures(*root, nullptr, nullptr, nullptr, result,
+                                count)) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+struct LhmRequest {
+    int port = kDefaultLhmPort;
+    std::wstring cpuFilter;
+    std::wstring gpuFilter;
+    std::optional<std::wstring> gpuAdapter;
+    bool operator==(const LhmRequest&) const = default;
+};
+
+struct LhmSelection {
+    std::optional<double> cpu;
+    std::optional<double> gpu;
+    bool gpuAmbiguous = false;
+};
+
+bool MatchesLhmFilter(const LhmHardware& hardware,
+                      const LhmTemperatureSensor& sensor,
+                      const std::wstring& filterLower) {
+    // The identifier is the only difference between two identical cards.
+    return Contains(
+        ToLower(hardware.name + L" " + sensor.label + L" " + sensor.id),
+        filterLower);
+}
+
+int LhmCpuScore(const LhmTemperatureSensor& sensor) {
+    // Names can be edited in the program and a motherboard chip may well call a
+    // reading "CPU", so the identifier decides what is a processor.
+    if (!sensor.id.starts_with(L"/amdcpu/") &&
+        !sensor.id.starts_with(L"/intelcpu/") &&
+        !sensor.id.starts_with(L"/genericcpu/")) {
+        return -1;
+    }
+    std::wstring label = ToLower(sensor.label);
+    if (Contains(label, L"limit") || Contains(label, L"distance") ||
+        Contains(label, L"tjmax")) {
+        return -1;
+    }
+    // Processors without "CPU Package". These names rank here only, so that the
+    // choice between HWiNFO sensors stays as it is.
+    if (label == L"core max") {
+        return 880;
+    }
+    if (label == L"core average") {
+        return 750;
+    }
+    return CpuTemperatureScore(L"CPU", label, L"");
+}
+
+int LhmGpuIdentityScore(const std::wstring& hardwareName,
+                        const std::wstring& adapterName) {
+    // "RTX 4070" is also a part of "RTX 4070 Ti", so an equal name goes first.
+    if (!adapterName.empty() &&
+        NormalizeAdapterIdentity(hardwareName) ==
+            NormalizeAdapterIdentity(adapterName)) {
+        return 10000;
+    }
+    return GpuAdapterIdentityScore(hardwareName, adapterName);
+}
+
+int LhmGpuScore(const LhmTemperatureSensor& sensor) {
+    std::wstring label = ToLower(sensor.label);
+    for (PCWSTR part : {L" vr ", L"liquid", L"plx", L"power supply", L"board"}) {
+        if (Contains(label, part)) {
+            return -1;
+        }
+    }
+    return GpuTemperatureScore(L"GPU", sensor.label, L"", std::wstring());
+}
+
+LhmSelection SelectLhmTemperatures(
+    const std::vector<LhmHardware>& hardware,
+    const LhmRequest& request) {
+    LhmSelection result;
+    std::wstring cpuFilter = ToLower(request.cpuFilter);
+    int bestCpuScore = -1;
+    for (const auto& item : hardware) {
+        for (const auto& sensor : item.sensors) {
+            if (!sensor.celsius) {
+                continue;
+            }
+            if (!cpuFilter.empty()) {
+                if (!result.cpu && MatchesLhmFilter(item, sensor, cpuFilter)) {
+                    result.cpu = sensor.celsius;
+                }
+                continue;
+            }
+            // Equally good sensors are cores or processors: show the hottest.
+            int score = LhmCpuScore(sensor);
+            if (score > bestCpuScore ||
+                (score >= 0 && score == bestCpuScore &&
+                 *sensor.celsius > *result.cpu)) {
+                bestCpuScore = score;
+                result.cpu = sensor.celsius;
+            }
+        }
+    }
+
+    if (!request.gpuFilter.empty()) {
+        std::wstring gpuFilter = ToLower(request.gpuFilter);
+        int bestScore = -1;
+        for (const auto& item : hardware) {
+            // A filter that names a card means its main temperature, and
+            // nothing else while that sensor has no reading. Hot spot and
+            // memory have to be named by their own label.
+            bool card = item.id.starts_with(L"/gpu-");
+            bool cardNamed =
+                card && Contains(ToLower(item.name + L" " + item.id), gpuFilter);
+            for (const auto& sensor : item.sensors) {
+                int score = -1;
+                if (cardNamed) {
+                    score = LhmGpuScore(sensor);
+                } else if (sensor.celsius &&
+                           MatchesLhmFilter(item, sensor, gpuFilter)) {
+                    score = card ? std::max(LhmGpuScore(sensor), 0) : 0;
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    result.gpu = sensor.celsius;
+                }
+            }
+        }
+        return result;
+    }
+    if (!request.gpuAdapter) {
+        return result;
+    }
+
+    // Choose the card first, whether or not it has a reading right now. If
+    // several cards fit equally well, a temperature could belong to any of them.
+    int bestIdentity = -1;
+    std::wstring_view card;
+    for (const auto& item : hardware) {
+        if (!item.id.starts_with(L"/gpu-")) {
+            continue;
+        }
+        int identity = LhmGpuIdentityScore(item.name, *request.gpuAdapter);
+        if (identity > bestIdentity) {
+            bestIdentity = identity;
+            card = item.id;
+            result.gpuAmbiguous = false;
+        } else if (identity >= 0 && identity == bestIdentity &&
+                   card != item.id) {
+            result.gpuAmbiguous = true;
+        }
+    }
+    if (result.gpuAmbiguous) {
+        return result;
+    }
+    int bestGpuScore = -1;
+    for (const auto& item : hardware) {
+        if (card.empty() || item.id != card) {
+            continue;
+        }
+        for (const auto& sensor : item.sensors) {
+            int score = sensor.celsius ? LhmGpuScore(sensor) : -1;
+            if (score > bestGpuScore) {
+                bestGpuScore = score;
+                result.gpu = sensor.celsius;
+            }
+        }
+    }
+    return result;
+}
+
+// The answer to one HTTP/1.1 request, fed in pieces of any size.
+class LhmHttpDecoder {
+  public:
+    // False when the answer is malformed or exceeds a limit.
+    bool Feed(std::string_view bytes) {
+        received_ += bytes.size();
+        if (received_ > kLhmMaximumResponseBytes) {
+            return false;
+        }
+        pending_.append(bytes);
+        for (;;) {
+            switch (state_) {
+                case State::Head: {
+                    size_t end = pending_.find("\r\n\r\n");
+                    if (end == std::string::npos) {
+                        return pending_.size() <= kLhmMaximumHeadBytes;
+                    }
+                    if (!ParseHead(std::string_view(pending_).substr(0, end))) {
+                        return false;
+                    }
+                    pending_.erase(0, end + 4);
+                    break;
+                }
+                case State::Body:
+                case State::Chunk: {
+                    size_t size = std::min(remaining_, pending_.size());
+                    body_.append(pending_, 0, size);
+                    pending_.erase(0, size);
+                    remaining_ -= size;
+                    if (remaining_) {
+                        return true;
+                    }
+                    state_ = state_ == State::Body ? State::Complete
+                                                   : State::ChunkEnd;
+                    break;
+                }
+                case State::BodyUntilClose:
+                    body_ += pending_;
+                    pending_.clear();
+                    return true;
+                case State::ChunkEnd:
+                    if (pending_.size() < 2) {
+                        return true;
+                    }
+                    if (!pending_.starts_with("\r\n")) {
+                        return false;
+                    }
+                    pending_.erase(0, 2);
+                    state_ = State::ChunkSize;
+                    break;
+                case State::ChunkSize:
+                case State::Trailer: {
+                    size_t end = pending_.find("\r\n");
+                    if (end == std::string::npos) {
+                        return pending_.size() <= kLhmMaximumHeadBytes;
+                    }
+                    if (state_ == State::Trailer) {
+                        state_ = end ? State::Trailer : State::Complete;
+                    } else if (!ParseChunkSize(
+                                   std::string_view(pending_).substr(0, end))) {
+                        return false;
+                    }
+                    pending_.erase(0, end + 2);
+                    break;
+                }
+                case State::Complete:
+                    return true;
+            }
+        }
+    }
+
+    // The server closed the connection. False when something is missing.
+    bool Close() {
+        if (state_ == State::BodyUntilClose) {
+            state_ = State::Complete;
+        }
+        return Complete();
+    }
+
+    bool Complete() const { return state_ == State::Complete; }
+    int Status() const { return status_; }
+    std::string& Body() { return body_; }
+
+  private:
+    enum class State {
+        Head,
+        Body,
+        BodyUntilClose,
+        ChunkSize,
+        Chunk,
+        ChunkEnd,
+        Trailer,
+        Complete,
+    };
+
+    static std::optional<size_t> ParseSize(std::string_view text, int base) {
+        size_t value = 0;
+        auto result = std::from_chars(text.data(), text.data() + text.size(),
+                                      value, base);
+        if (result.ec != std::errc{} ||
+            result.ptr != text.data() + text.size() ||
+            value > kLhmMaximumResponseBytes) {
+            return std::nullopt;
+        }
+        return value;
+    }
+
+    static std::string_view Trim(std::string_view text) {
+        size_t start = text.find_first_not_of(" \t");
+        if (start == std::string_view::npos) {
+            return {};
+        }
+        return text.substr(start, text.find_last_not_of(" \t") - start + 1);
+    }
+
+    static std::string LowerAscii(std::string_view text) {
+        std::string result(text);
+        for (char& character : result) {
+            if (character >= 'A' && character <= 'Z') {
+                character += 'a' - 'A';
+            }
+        }
+        return result;
+    }
+
+    bool ParseChunkSize(std::string_view line) {
+        auto size = ParseSize(Trim(line.substr(0, line.find(';'))), 16);
+        if (!size) {
+            return false;
+        }
+        remaining_ = *size;
+        state_ = remaining_ ? State::Chunk : State::Trailer;
+        return true;
+    }
+
+    bool ParseHead(std::string_view head) {
+        size_t lineEnd = head.find("\r\n");
+        std::string_view line = head.substr(0, lineEnd);
+        if (!line.starts_with("HTTP/1.") || line.size() < 12 ||
+            line[8] != ' ' || (line.size() > 12 && line[12] != ' ')) {
+            return false;
+        }
+        auto status = ParseSize(line.substr(9, 3), 10);
+        if (!status) {
+            return false;
+        }
+        status_ = static_cast<int>(*status);
+        if (status_ != 200) {
+            // Nothing in the body of another status is of any use here.
+            state_ = State::Complete;
+            return true;
+        }
+
+        bool chunked = false;
+        std::optional<size_t> length;
+        while (lineEnd != std::string_view::npos) {
+            head.remove_prefix(lineEnd + 2);
+            lineEnd = head.find("\r\n");
+            line = head.substr(0, lineEnd);
+            size_t colon = line.find(':');
+            if (colon == std::string_view::npos) {
+                return false;
+            }
+            std::string name = LowerAscii(line.substr(0, colon));
+            std::string value = LowerAscii(Trim(line.substr(colon + 1)));
+            if (name == "content-length") {
+                auto size = ParseSize(value, 10);
+                if (!size || (length && length != size)) {
+                    return false;
+                }
+                length = size;
+            } else if (name == "transfer-encoding") {
+                if (value != "chunked") {
+                    return false;
+                }
+                chunked = true;
+            } else if (name == "content-encoding" && value != "identity") {
+                return false;
+            }
+        }
+        remaining_ = length.value_or(0);
+        state_ = chunked  ? State::ChunkSize
+                 : length ? State::Body
+                          : State::BodyUntilClose;
+        return true;
+    }
+
+    State state_ = State::Head;
+    int status_ = 0;
+    size_t received_ = 0;
+    size_t remaining_ = 0;
+    std::string pending_;
+    std::string body_;
+};
+
+enum class LhmStatus {
+    Connected,
+    Cancelled,
+    WorkerFailed,
+    RequestFailed,
+    Unreachable,
+    TimedOut,
+    AuthenticationRequired,
+    UnexpectedStatus,
+    InvalidResponse,
+};
+
+struct LhmResponse {
+    LhmStatus status = LhmStatus::Unreachable;
+    int httpStatus = 0;
+    std::string body{};
+};
+
+// Runs one request. Every wait also watches cancelEvent and the same deadline,
+// so neither a silent nor a slowly dripping server can hold the thread.
+LhmResponse FetchLhmData(int port,
+                         std::chrono::milliseconds timeout,
+                         HANDLE cancelEvent) {
+    const SampleTime deadline = SampleTime::clock::now() + timeout;
+    struct Connection {
+        WSAEVENT event = WSACreateEvent();
+        SOCKET socket =
+            WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+        ~Connection() {
+            if (socket != INVALID_SOCKET) {
+                closesocket(socket);
+            }
+            if (event != WSA_INVALID_EVENT) {
+                WSACloseEvent(event);
+            }
+        }
+    } connection;
+    // Selecting events also makes the socket non-blocking.
+    if (connection.event == WSA_INVALID_EVENT ||
+        connection.socket == INVALID_SOCKET ||
+        WSAEventSelect(connection.socket, connection.event,
+                       FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+        return {LhmStatus::Unreachable};
+    }
+
+    WSANETWORKEVENTS events{};
+    // Connected stands for "something happened on the socket".
+    auto wait = [&] {
+        auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - SampleTime::clock::now());
+        HANDLE handles[] = {cancelEvent, connection.event};
+        DWORD result = WaitForMultipleObjects(
+            2, handles, FALSE,
+            static_cast<DWORD>(std::max<int64_t>(remaining.count(), 0)));
+        if (result == WAIT_OBJECT_0) {
+            return LhmStatus::Cancelled;
+        }
+        if (result == WAIT_TIMEOUT) {
+            return LhmStatus::TimedOut;
+        }
+        return result == WAIT_OBJECT_0 + 1 &&
+                       WSAEnumNetworkEvents(connection.socket, connection.event,
+                                            &events) == 0
+                   ? LhmStatus::Connected
+                   : LhmStatus::Unreachable;
+    };
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(connection.socket, reinterpret_cast<const sockaddr*>(&address),
+                sizeof(address)) != 0 &&
+        WSAGetLastError() != WSAEWOULDBLOCK) {
+        return {LhmStatus::Unreachable};
+    }
+    do {
+        LhmStatus status = wait();
+        if (status == LhmStatus::Cancelled) {
+            return {status};
+        }
+        if (status != LhmStatus::Connected) {
+            return {LhmStatus::Unreachable};
+        }
+    } while (!(events.lNetworkEvents & FD_CONNECT));
+    if (events.iErrorCode[FD_CONNECT_BIT] != 0) {
+        return {LhmStatus::Unreachable};
+    }
+
+    std::string request = "GET /data.json HTTP/1.1\r\nHost: 127.0.0.1:" +
+                          std::to_string(port) +
+                          "\r\nAccept: application/json\r\n"
+                          "Connection: close\r\n\r\n";
+    for (size_t sent = 0; sent < request.size();) {
+        int count = send(connection.socket, request.data() + sent,
+                         static_cast<int>(request.size() - sent), 0);
+        if (count > 0) {
+            sent += static_cast<size_t>(count);
+        } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            return {LhmStatus::InvalidResponse};
+        } else if (LhmStatus status = wait(); status != LhmStatus::Connected) {
+            return {status};
+        }
+    }
+
+    LhmHttpDecoder decoder;
+    std::array<char, 16 * 1024> buffer;
+    while (!decoder.Complete()) {
+        int count = recv(connection.socket, buffer.data(),
+                         static_cast<int>(buffer.size()), 0);
+        if (count > 0) {
+            if (!decoder.Feed({buffer.data(), static_cast<size_t>(count)})) {
+                return {LhmStatus::InvalidResponse};
+            }
+            // A server that always has more must not outrun the limits.
+            if (WaitForSingleObject(cancelEvent, 0) == WAIT_OBJECT_0) {
+                return {LhmStatus::Cancelled};
+            }
+            if (SampleTime::clock::now() >= deadline) {
+                return {LhmStatus::TimedOut};
+            }
+        } else if (count == 0) {
+            if (!decoder.Close()) {
+                return {LhmStatus::InvalidResponse};
+            }
+        } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            return {LhmStatus::InvalidResponse};
+        } else if (LhmStatus status = wait(); status != LhmStatus::Connected) {
+            return {status};
+        }
+    }
+    int httpStatus = decoder.Status();
+    return {httpStatus == 200   ? LhmStatus::Connected
+            : httpStatus == 401 ? LhmStatus::AuthenticationRequired
+                                : LhmStatus::UnexpectedStatus,
+            httpStatus, std::move(decoder.Body())};
+}
+
+struct LhmReading {
+    std::optional<double> cpu;
+    std::optional<double> gpu;
+    SampleTime capturedAt{};
+};
+
+struct LhmLogState {
+    LhmStatus status = LhmStatus::Connected;
+    int httpStatus = 0;
+    // Only for temperatures that no earlier provider supplies.
+    bool cpuMissing = false;
+    bool gpuMissing = false;
+    bool gpuAmbiguous = false;
+    bool operator==(const LhmLogState&) const = default;
+};
+
+// The thread exists only while LibreHardwareMonitor is needed. The metrics
+// thread starts it and removes it; the mutex covers the remaining fields and is
+// never held during a wait. No destructor may run at process exit.
+struct LhmWorker {
+    std::optional<std::thread> thread;
+    HANDLE wakeEvent = nullptr;
+    std::mutex mutex;
+    bool stop = false;
+    LhmRequest request;
+    uint64_t revision = 0;
+    std::chrono::seconds interval{1};
+    SampleTime lastDemand{};
+    bool cpuNeeded = false;
+    bool gpuNeeded = false;
+    std::optional<LhmReading> reading;
+    std::optional<LhmLogState> logged;
+};
+[[clang::no_destroy]] LhmWorker g_lhm;
+
+// How long a reading is shown, and how long the thread outlives its last use.
+std::chrono::seconds LhmReadingLifetime(std::chrono::seconds interval) {
+    return std::max(std::chrono::seconds(5), interval * 3);
+}
+
+std::chrono::seconds LhmRetryDelay(unsigned failures) {
+    return std::min(std::chrono::seconds(1u << std::min(failures, 5u)),
+                    std::chrono::seconds(30));
+}
+
+// One line for each change of state.
+void LogLhmState(const LhmLogState& state, const LhmRequest& request) {
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        if (g_lhm.logged == state) {
+            return;
+        }
+        g_lhm.logged = state;
+    }
+    const int port = request.port;
+    switch (state.status) {
+        case LhmStatus::Connected:
+            Wh_Log(L"LibreHardwareMonitor answers on port %d%s%s%s%s%s", port,
+                   state.cpuMissing
+                       ? L"; no CPU temperature, check the CPU temperature "
+                         L"sensor filter and that the PawnIO driver is "
+                         L"installed"
+                       : L"",
+                   state.gpuMissing ? L"; no GPU temperature for " : L"",
+                   !state.gpuMissing ? L""
+                   : request.gpuAdapter && !request.gpuAdapter->empty()
+                       ? request.gpuAdapter->c_str()
+                       : L"the selected adapter",
+                   state.gpuMissing
+                       ? L", check the GPU adapter and GPU temperature sensor "
+                         L"filters"
+                       : L"",
+                   state.gpuAmbiguous
+                       ? L"; several graphics cards match, set the GPU "
+                         L"temperature sensor filter to one of them, for "
+                         L"example gpu-nvidia/0"
+                       : L"");
+            break;
+        case LhmStatus::WorkerFailed:
+            Wh_Log(L"LibreHardwareMonitor: the thread that reads it could not "
+                   L"run");
+            break;
+        case LhmStatus::RequestFailed:
+            Wh_Log(L"LibreHardwareMonitor: a request failed inside the mod, "
+                   L"for example for lack of memory");
+            break;
+        case LhmStatus::Unreachable:
+            Wh_Log(L"LibreHardwareMonitor: nothing answers on 127.0.0.1:%d; "
+                   L"its web server may be off or use another port",
+                   port);
+            break;
+        case LhmStatus::TimedOut:
+            Wh_Log(L"LibreHardwareMonitor: no complete answer on port %d in "
+                   L"time",
+                   port);
+            break;
+        case LhmStatus::AuthenticationRequired:
+            Wh_Log(L"LibreHardwareMonitor: the web server on port %d has "
+                   L"authentication turned on, which this mod does not support",
+                   port);
+            break;
+        case LhmStatus::UnexpectedStatus:
+            // The Windows HTTP server refuses the name 127.0.0.1 with status
+            // 400 if the program registered another address.
+            Wh_Log(L"LibreHardwareMonitor: HTTP status %d on port %d%s",
+                   state.httpStatus, port,
+                   state.httpStatus == 400
+                       ? L"; its web server may be bound to another network "
+                         L"address, choose 0.0.0.0 in Options > Remote Web "
+                         L"Server > Interface / Port and turn Run off and on"
+                       : L"");
+            break;
+        case LhmStatus::InvalidResponse:
+            Wh_Log(L"LibreHardwareMonitor: the answer on port %d is not its "
+                   L"sensor data",
+                   port);
+            break;
+        case LhmStatus::Cancelled:
+            break;
+    }
+}
+
+struct LhmAttempt {
+    LhmStatus status = LhmStatus::RequestFailed;
+    int httpStatus = 0;
+    LhmSelection selection{};
+};
+
+bool LhmStopRequested() {
+    std::lock_guard lock(g_lhm.mutex);
+    return g_lhm.stop;
+}
+
+LhmAttempt RequestLhmTemperatures(const LhmRequest& request) {
+    auto response =
+        FetchLhmData(request.port, kLhmRequestTimeout, g_lhm.wakeEvent);
+    LhmAttempt attempt{response.status, response.httpStatus};
+    if (response.status != LhmStatus::Connected) {
+        return attempt;
+    }
+    if (LhmStopRequested()) {
+        return {LhmStatus::Cancelled};
+    }
+    auto hardware = ParseLhmTemperatures(response.body);
+    if (!hardware) {
+        attempt.status = LhmStatus::InvalidResponse;
+        return attempt;
+    }
+    if (LhmStopRequested()) {
+        return {LhmStatus::Cancelled};
+    }
+    attempt.selection = SelectLhmTemperatures(*hardware, request);
+    return attempt;
+}
+
+SampleTime AdvanceSampleDeadline(SampleTime previous,
+                                  SampleTime now,
+                                  std::chrono::seconds interval);
+
+void RunLhmWorker() {
+    struct Winsock {
+        WSADATA data{};
+        bool ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        ~Winsock() {
+            if (ready) {
+                WSACleanup();
+            }
+        }
+    } winsock;
+
+    std::optional<uint64_t> revision;
+    unsigned failures = 0;
+    SampleTime nextRequest{};
+    // Set after a success: the next request follows the metrics samples.
+    std::optional<SampleTime> answeredAt;
+    for (;;) {
+        SampleTime idleAt;
+        auto now = SampleTime::clock::now();
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            idleAt = g_lhm.lastDemand + LhmReadingLifetime(g_lhm.interval);
+            if (g_lhm.stop || now >= idleAt) {
+                return;
+            }
+            if (revision != g_lhm.revision) {
+                revision = g_lhm.revision;
+                failures = 0;
+                nextRequest = {};
+                answeredAt.reset();
+            }
+            if (answeredAt) {
+                nextRequest = std::min(
+                    AdvanceSampleDeadline(
+                        g_lhm.lastDemand + g_lhm.interval - kLhmRequestLead,
+                        *answeredAt, g_lhm.interval),
+                    *answeredAt + g_lhm.interval);
+            }
+        }
+        if (now < nextRequest) {
+            auto pause = std::chrono::ceil<std::chrono::milliseconds>(
+                std::min(nextRequest, idleAt) - now);
+            WaitForSingleObject(g_lhm.wakeEvent,
+                                static_cast<DWORD>(pause.count()));
+            continue;
+        }
+
+        // Only this block allocates memory. Running out of it is one more
+        // failed attempt, with the same pause and a single log line.
+        LhmAttempt attempt;
+        LhmRequest request;
+        try {
+            {
+                std::lock_guard lock(g_lhm.mutex);
+                request = g_lhm.request;
+            }
+            if (winsock.ready) {
+                attempt = RequestLhmTemperatures(request);
+            }
+        } catch (...) {
+            attempt = {};
+        }
+        if (attempt.status == LhmStatus::Cancelled) {
+            continue;
+        }
+        const LhmSelection& selection = attempt.selection;
+        bool useful = selection.cpu || selection.gpu;
+        LhmLogState state{attempt.status, attempt.httpStatus};
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            if (g_lhm.stop || revision != g_lhm.revision) {
+                continue;
+            }
+            if (useful) {
+                g_lhm.reading = {selection.cpu, selection.gpu,
+                                 SampleTime::clock::now()};
+            }
+            if (attempt.status == LhmStatus::Connected) {
+                state.cpuMissing = g_lhm.cpuNeeded && !selection.cpu;
+                state.gpuAmbiguous =
+                    g_lhm.gpuNeeded && selection.gpuAmbiguous;
+                state.gpuMissing = g_lhm.gpuNeeded && !selection.gpu &&
+                                   !selection.gpuAmbiguous;
+            }
+        }
+        LogLhmState(state, request);
+        if (useful) {
+            failures = 0;
+            answeredAt = SampleTime::clock::now();
+        } else {
+            answeredAt.reset();
+            nextRequest = now + LhmRetryDelay(++failures);
+        }
+    }
+}
+
+void LhmWorkerProc() {
+    try {
+        RunLhmWorker();
+    } catch (...) {
+        // The next sample starts a new thread if it is still needed.
+        LogLhmState({LhmStatus::WorkerFailed}, {});
+    }
+}
+
+// Metrics thread only, like StopLhmWorker. False when no thread can run now.
+bool EnsureLhmWorker() {
+    if (g_lhm.thread) {
+        // The thread leaves when it is not needed. One that was told to stop
+        // does so at once, because every wait in it watches the event.
+        bool retired;
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            retired = g_lhm.stop;
+        }
+        HANDLE handle = g_lhm.thread->native_handle();
+        if (!retired && WaitForSingleObject(handle, 0) != WAIT_OBJECT_0) {
+            return true;
+        }
+        g_lhm.thread->join();
+        g_lhm.thread.reset();
+    }
+    if (!g_lhm.wakeEvent) {
+        g_lhm.wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!g_lhm.wakeEvent) {
+            return false;
+        }
+    }
+    // A signal meant for the previous thread must not cancel the first request.
+    ResetEvent(g_lhm.wakeEvent);
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        g_lhm.stop = false;
+    }
+    try {
+        g_lhm.thread.emplace(LhmWorkerProc);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+// Asks the thread to leave without waiting for it. The next demand starts a new
+// one without the pause after earlier failures; the last reading stays.
+void RetireLhmWorker() {
+    std::lock_guard lock(g_lhm.mutex);
+    g_lhm.stop = true;
+    g_lhm.logged.reset();
+    if (g_lhm.wakeEvent) {
+        SetEvent(g_lhm.wakeEvent);
+    }
+}
+
+void StopLhmWorker() {
+    RetireLhmWorker();
+    if (g_lhm.thread) {
+        g_lhm.thread->join();
+        g_lhm.thread.reset();
+    }
+    if (g_lhm.wakeEvent) {
+        CloseHandle(g_lhm.wakeEvent);
+        g_lhm.wakeEvent = nullptr;
+    }
+    std::lock_guard lock(g_lhm.mutex);
+    g_lhm.request = {};
+    g_lhm.reading.reset();
+    g_lhm.lastDemand = {};
+}
+
+void ReadLibreHardwareMonitor(
+    MetricsSnapshot& snapshot,
+    const ModSettings& settings,
+    const std::optional<std::wstring>& gpuAdapterName) {
+    LhmRequest request{settings.lhmPort, settings.cpuTempSensor,
+                       settings.gpuTempSensor, gpuAdapterName};
+    auto now = SampleTime::clock::now();
+    std::chrono::seconds interval(settings.updateInterval);
+    std::optional<LhmReading> reading;
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        g_lhm.lastDemand = now;
+        g_lhm.interval = interval;
+        g_lhm.cpuNeeded = !snapshot.cpuTemp;
+        g_lhm.gpuNeeded = !snapshot.gpuTemp;
+        if (g_lhm.request != request) {
+            // Keep the half of the reading that the change does not concern.
+            if (g_lhm.reading &&
+                (g_lhm.request.port != request.port ||
+                 g_lhm.request.cpuFilter != request.cpuFilter)) {
+                g_lhm.reading->cpu.reset();
+            }
+            if (g_lhm.reading &&
+                (g_lhm.request.port != request.port ||
+                 g_lhm.request.gpuFilter != request.gpuFilter ||
+                 g_lhm.request.gpuAdapter != request.gpuAdapter)) {
+                g_lhm.reading->gpu.reset();
+            }
+            g_lhm.request = std::move(request);
+            ++g_lhm.revision;
+            if (g_lhm.wakeEvent) {
+                SetEvent(g_lhm.wakeEvent);
+            }
+        }
+        if (g_lhm.reading && now - g_lhm.reading->capturedAt <=
+                                 LhmReadingLifetime(interval)) {
+            reading = g_lhm.reading;
+        }
+    }
+    if (!EnsureLhmWorker()) {
+        LogLhmState({LhmStatus::WorkerFailed}, {});
+    }
+    if (!reading) {
+        return;
+    }
+    if (!snapshot.cpuTemp && reading->cpu) {
+        snapshot.cpuTemp = reading->cpu;
+        snapshot.cpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
+    }
+    if (!snapshot.gpuTemp && reading->gpu) {
+        snapshot.gpuTemp = reading->gpu;
+        snapshot.gpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
+    }
+}
 
 void ReadHwInfoTemperatures(MetricsSnapshot& snapshot,
                             const ModSettings& settings,
@@ -2479,7 +4063,8 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
     std::optional<std::wstring> gpuAdapterName;
     HwInfoTemperatureDiagnostics hwInfoDiagnostics;
     bool usedHwInfo = false;
-    if (settings.temperatureSource != TemperatureSource::WindowsNative &&
+    if (settings.temperatureSource != TemperatureSource::CoreTemp &&
+        settings.temperatureSource != TemperatureSource::WindowsNative &&
         settings.temperatureSource != TemperatureSource::Disabled) {
         gpuAdapterName = ResolveGpuTemperatureAdapterName(settings);
     }
@@ -2494,6 +4079,14 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
             usedHwInfo = true;
             ReadHwInfoGadgetRegistry(snapshot, settings, gpuAdapterName,
                                      hwInfoDiagnostics);
+            break;
+
+        case TemperatureSource::LibreHardwareMonitor:
+            ReadLibreHardwareMonitor(snapshot, settings, gpuAdapterName);
+            break;
+
+        case TemperatureSource::CoreTemp:
+            ReadCoreTempSharedMemory(snapshot);
             break;
 
         case TemperatureSource::WindowsNative:
@@ -2517,6 +4110,12 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
                                    hwInfoDiagnostics);
             if (!snapshot.gpuTemp) {
                 ReadWindowsGpuTemperature(snapshot, settings);
+            }
+            if (!snapshot.cpuTemp || !snapshot.gpuTemp) {
+                ReadLibreHardwareMonitor(snapshot, settings, gpuAdapterName);
+            }
+            if (!snapshot.cpuTemp) {
+                ReadCoreTempSharedMemory(snapshot);
             }
             if (!snapshot.cpuTemp) {
                 ReadWindowsThermalZones(snapshot, settings);
@@ -2754,9 +4353,23 @@ std::optional<GpuAdapterInfo> GetLiveD3dkmtAdapterInfo(
         return std::nullopt;
     }
 
-    std::optional<GpuAdapterInfo> selected;
     ULONG adapterCount = std::min<ULONG>(enumeration.NumAdapters,
                                          std::size(adapters));
+    // Close the adapters even if building a description throws.
+    struct AdapterGuard {
+        const D3DKMT_ADAPTERINFO* adapters;
+        ULONG count;
+        ~AdapterGuard() {
+            for (ULONG index = 0; index < count; index++) {
+                if (adapters[index].hAdapter) {
+                    D3DKMT_CLOSEADAPTER closeAdapter{adapters[index].hAdapter};
+                    g_d3dkmtCloseAdapter(&closeAdapter);
+                }
+            }
+        }
+    } guard{adapters, adapterCount};
+
+    std::optional<GpuAdapterInfo> selected;
     for (ULONG index = 0; index < adapterCount; index++) {
         const auto& adapter = adapters[index];
 
@@ -2818,13 +4431,6 @@ std::optional<GpuAdapterInfo> GetLiveD3dkmtAdapterInfo(
              candidate.sharedSystemMemory > selected->sharedSystemMemory);
         if (matchesFilter && betterCandidate) {
             selected = std::move(candidate);
-        }
-    }
-
-    for (ULONG index = 0; index < adapterCount; index++) {
-        if (adapters[index].hAdapter) {
-            D3DKMT_CLOSEADAPTER closeAdapter{adapters[index].hAdapter};
-            g_d3dkmtCloseAdapter(&closeAdapter);
         }
     }
 
@@ -3084,6 +4690,16 @@ void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
 bool MatchesGpuAdapter(const std::wstring& instance,
                        const std::optional<GpuAdapterInfo>& adapter) {
     return !adapter || Contains(ToLower(instance), adapter->luid);
+}
+
+// Lets LibreHardwareMonitor's thread, if these settings need it, start before
+// the next sample instead of during it.
+void PrepareTemperatures(const ModSettings& settings) {
+    if (settings.temperatureSource == TemperatureSource::Auto ||
+        settings.temperatureSource == TemperatureSource::LibreHardwareMonitor) {
+        MetricsSnapshot unused;
+        ReadTemperatures(unused, settings);
+    }
 }
 
 void CloseMetricSources();
@@ -3759,6 +5375,10 @@ PCWSTR TemperatureProviderName(TemperatureProvider provider) {
             return L"HWiNFO Shared Memory";
         case TemperatureProvider::HwInfoGadgetRegistry:
             return L"HWiNFO Gadget Registry";
+        case TemperatureProvider::CoreTempSharedMemory:
+            return L"Core Temp Shared Memory";
+        case TemperatureProvider::LibreHardwareMonitor:
+            return L"LibreHardwareMonitor";
         case TemperatureProvider::WindowsD3dkmt:
             return L"Windows D3DKMT";
         case TemperatureProvider::WindowsThermalZones:
@@ -3821,9 +5441,28 @@ SampleTime AdvanceSampleDeadline(SampleTime previous,
 }
 
 void MetricsWorkerProc() {
-    ReadCpuUsage();
-    EnsureCpuPdhQuery(*CurrentSettings());
-    EnsurePdhQuery();
+    // An exception that left this thread would end Explorer. The interrupted
+    // step is skipped and the next one starts from the usual state.
+    bool failureLogged = false;
+    auto guarded = [&failureLogged](auto step) {
+        try {
+            step();
+            failureLogged = false;
+        } catch (...) {
+            if (!failureLogged) {
+                Wh_Log(L"Metrics sample skipped on an error, for example for "
+                       L"lack of memory");
+                failureLogged = true;
+            }
+        }
+    };
+    guarded([] {
+        auto settings = CurrentSettings();
+        ReadCpuUsage();
+        EnsureCpuPdhQuery(*settings);
+        EnsurePdhQuery();
+        PrepareTemperatures(*settings);
+    });
 
     auto nextSample = std::chrono::steady_clock::now() +
                       std::chrono::milliseconds(250);
@@ -3850,12 +5489,16 @@ void MetricsWorkerProc() {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         } else if (waitResult == WAIT_OBJECT_0) {
             settings = CurrentSettings();
-            ReadCpuUsage();
-            InvalidateGpuAdapterCache();
-            g_gpuTemperatureRetry = {};
-            g_nextCpuPdhCounterRetry = {};
-            EnsureCpuPdhQuery(*settings);
-            EnsurePdhQuery();
+            guarded([&] {
+                ReadCpuUsage();
+                InvalidateGpuAdapterCache();
+                g_gpuTemperatureRetry = {};
+                g_nextCpuPdhCounterRetry = {};
+                RetireLhmWorker();
+                EnsureCpuPdhQuery(*settings);
+                EnsurePdhQuery();
+                PrepareTemperatures(*settings);
+            });
             // No near-zero settings-change sample. The next measurement gets
             // a complete interval, while the UI may re-render the last sample.
             nextSample = std::chrono::steady_clock::now() +
@@ -3866,18 +5509,20 @@ void MetricsWorkerProc() {
         }
 
         settings = CurrentSettings();
-        auto snapshot = CollectMetrics(*settings);
-        if (!providersLogged ||
-            snapshot.cpuTempProvider != lastCpuProvider ||
-            snapshot.gpuTempProvider != lastGpuProvider) {
-            Wh_Log(L"Temperature providers: CPU=%s, GPU=%s",
-                   TemperatureProviderName(snapshot.cpuTempProvider),
-                   TemperatureProviderName(snapshot.gpuTempProvider));
-            lastCpuProvider = snapshot.cpuTempProvider;
-            lastGpuProvider = snapshot.gpuTempProvider;
-            providersLogged = true;
-        }
-        PublishMetrics(std::move(snapshot));
+        guarded([&] {
+            auto snapshot = CollectMetrics(*settings);
+            if (!providersLogged ||
+                snapshot.cpuTempProvider != lastCpuProvider ||
+                snapshot.gpuTempProvider != lastGpuProvider) {
+                Wh_Log(L"Temperature providers: CPU=%s, GPU=%s",
+                       TemperatureProviderName(snapshot.cpuTempProvider),
+                       TemperatureProviderName(snapshot.gpuTempProvider));
+                lastCpuProvider = snapshot.cpuTempProvider;
+                lastGpuProvider = snapshot.gpuTempProvider;
+                providersLogged = true;
+            }
+            PublishMetrics(std::move(snapshot));
+        });
         nextSample = AdvanceSampleDeadline(
             nextSample, std::chrono::steady_clock::now(),
             std::chrono::seconds(settings->updateInterval));
@@ -3971,24 +5616,30 @@ std::wstring FormatTemperature(const std::optional<double>& value) {
 std::wstring FormatCapacity(double usedGb,
                             double totalGb,
                             bool available,
-                            bool vram) {
+                            bool vram,
+                            MemoryDecimals decimals) {
     if (!available || !std::isfinite(usedGb) || !std::isfinite(totalGb) ||
         totalGb <= 0.0) {
         return L"--/--G";
     }
+    // Whole numbers would turn 0.4/0.5 GiB into 0/1G, so small capacities keep
+    // their decimals whatever the setting says.
+    bool small = totalGb < 4.0;
     // A 16 GiB card that reports 15.67 GiB shows 15.7G, so used/total does not
     // overstate free memory. The usual small firmware reservation still reads
     // as the installed size: 23.94 GiB is 24G. Windows reports RAM without the
     // part reserved for hardware, often an integrated GPU, so larger RAM totals
-    // are always rounded: 31.8 GiB is 32G.
+    // are rounded unless Both is chosen: 31.8 GiB is 32G.
     double roundingError = std::abs(totalGb - std::round(totalGb));
-    bool keepsFraction = vram || totalGb < 4.0;
+    bool keepsFraction = small || decimals == MemoryDecimals::Both ||
+                         (vram && decimals == MemoryDecimals::Vram);
     int totalDecimals =
         totalGb < 1.0 || (keepsFraction &&
                           roundingError >= (totalGb < 4.0 ? 0.05 : 0.15))
             ? 1
             : 0;
-    return FormatFixed(usedGb, 1) + L"/" +
+    int usedDecimals = small || decimals != MemoryDecimals::None ? 1 : 0;
+    return FormatFixed(usedGb, usedDecimals) + L"/" +
            FormatFixed(totalGb, totalDecimals) + L"G";
 }
 
@@ -4599,7 +6250,8 @@ WidgetFontMetrics MeasureWidgetFont(const ModSettings& settings) {
     return g_widgetFontMetrics = result;
 }
 
-bool UpdateCapacityBudgets(const MetricsSnapshot& snapshot) {
+bool UpdateCapacityBudgets(const MetricsSnapshot& snapshot,
+                           MemoryDecimals decimals) {
     bool changed = false;
     const double used[] = {snapshot.ramUsedGb, snapshot.vramUsedGb};
     const double total[] = {snapshot.ramTotalGb, snapshot.vramTotalGb};
@@ -4610,7 +6262,8 @@ bool UpdateCapacityBudgets(const MetricsSnapshot& snapshot) {
             continue;
         }
         auto budget =
-            FormatCapacity(std::max(used[i], total[i]), total[i], true, i == 1);
+            FormatCapacity(std::max(used[i], total[i]), total[i], true, i == 1,
+                           decimals);
         if (budget != g_capacityBudgets[i]) {
             g_capacityBudgets[i] = std::move(budget);
             changed = true;
@@ -6336,7 +7989,8 @@ void RenderWidgetValues(const WidgetElements& view,
     }
     SetTextIfChanged(view.texts[5],
                      FormatCapacity(snapshot.ramUsedGb, snapshot.ramTotalGb,
-                                    snapshot.ramAvailable, false));
+                                    snapshot.ramAvailable, false,
+                                    settings.memoryDecimals));
     if (view.texts[10]) {
         SetTextIfChanged(view.texts[10], snapshot.vramAvailable
                                              ? FormatPercent(snapshot.vram)
@@ -6345,7 +7999,8 @@ void RenderWidgetValues(const WidgetElements& view,
     }
     SetTextIfChanged(view.texts[11],
                      FormatCapacity(snapshot.vramUsedGb, snapshot.vramTotalGb,
-                                    snapshot.vramAvailable, true));
+                                    snapshot.vramAvailable, true,
+                                    settings.memoryDecimals));
     SetTextIfChanged(view.texts[13], FormatNetworkRate(snapshot.netDownBytes,
                                                        snapshot.netAvailable,
                                                        settings.networkBits));
@@ -6386,7 +8041,8 @@ void UpdateWidgetText(bool force = false) {
     const ModSettings& settings = *settingsSnapshot;
     auto now = SampleTime::clock::now();
     bool fresh = MetricsSnapshotIsFresh(snapshot, settings, now);
-    bool capacityChanged = fresh && UpdateCapacityBudgets(snapshot);
+    bool capacityChanged =
+        fresh && UpdateCapacityBudgets(snapshot, settings.memoryDecimals);
     if (!force && !hasNewSample && fresh) {
         return;
     }
@@ -10530,10 +12186,12 @@ void CloseMetricSources() {
     ClosePdhQuery();
     CloseCpuPdhQuery();
     g_nextCpuPdhCounterRetry = {};
+    StopLhmWorker();
     InvalidateGpuAdapterCache();
     g_gpuTemperatureRetry = {};
     g_hwInfoSharedMemoryCache = {};
     g_hwInfoGadgetRegistryCache = {};
+    g_coreTempPublication.reset();
     g_networkCounters = {};
     g_nextPdhCounterRetry = {};
     g_nextPdhRecovery = {};
