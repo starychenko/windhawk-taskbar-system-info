@@ -1819,9 +1819,11 @@ int main() {
         TemperatureSourceMatrix();
         std::cout << "PASS: every temperature source, Automatic order and the LibreHardwareMonitor port\n";
         PanelGrouping();
+        PanelFolderRules();
         PanelNames();
         std::cout << "PASS: details panel: owners, hard cases and names of the rows\n";
         PanelLoads();
+        PanelHistoryGaps();
         PanelDiskLeader();
         std::cout << "PASS: details panel: every load adds up to the total\n";
         PanelTotalsFeed();

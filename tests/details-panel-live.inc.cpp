@@ -212,7 +212,11 @@ void LivePanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island,
 
     // Closing, and unloading in the order of the mod with the panel open.
     HidePanel(p);
-    PanelCheck(!g_panelSampler && !LatestPanelData(), "closing left the app reader running");
+    auto ended = [] {
+        std::lock_guard lock(g_panelSamplerMutex);
+        return g_panelSamplerDone;
+    };
+    PanelCheck(!LatestPanelData() && fixture.Until(ended), "closing left the app reader running");
     fixture.Wait(400);
     auto before = CountPanelResources();
     TogglePanel(p);
@@ -220,9 +224,10 @@ void LivePanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island,
     PanelCheck(p.open && LatestPanelData(), "the panel did not open again");
     begin = Clock::now();
     g_unloading = true;
-    StopPanelSampler();
+    JoinPanelSampler();
     StopMetricsWorker();
     PanelCheck(RemoveWidget() && !g_widgetPanel && !g_panelSampler, "unloading left the panel");
+    JoinPanelIcons();
     double unloading = milliseconds(begin);
     PanelCheck(fixture.Until([&] { return !fixture.Popups(); }), "unloading left the popup");
     fixture.Wait(300);

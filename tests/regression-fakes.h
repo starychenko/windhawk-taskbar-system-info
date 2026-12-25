@@ -324,6 +324,17 @@ inline BOOL WINAPI AskDevice(HANDLE, DWORD code, LPVOID input, DWORD, LPVOID out
     log[2] = (273 + 41) >> 8;
     return TRUE;
 }
+// A program on a drive that has to wake up.
+inline std::atomic<bool> fileStuck{false};
+inline std::atomic<int> fileQuestions{0};
+inline HANDLE fileAnswers = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+inline DWORD WINAPI FileVersionSize(DWORD flags, LPCWSTR path, LPDWORD ignored) {
+    if (fileStuck) {
+        ++fileQuestions;
+        WaitForSingleObject(fileAnswers, INFINITE);
+    }
+    return GetFileVersionInfoSizeExW(flags, path, ignored);
+}
 inline std::map<std::wstring, std::wstring> localStorage;
 inline bool localSaveFails = false;
 // Portable Windhawk keeps mod storage in an INI file, which has no line breaks:
@@ -367,6 +378,8 @@ inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
 #define WSASocketW fake::OpenSocket
 #define CreateFileW fake::OpenFile
 #define DeviceIoControl fake::AskDevice
+#undef GetFileVersionInfoSizeExW
+#define GetFileVersionInfoSizeExW fake::FileVersionSize
 #define RegOpenKeyExW fake::OpenRegistry
 #define RegCloseKey fake::CloseRegistry
 #define RegQueryValueExW fake::RegistryValue

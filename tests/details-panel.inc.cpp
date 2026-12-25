@@ -166,6 +166,63 @@ void PanelGrouping() {
     pc.Want(121, L"Two", "programs on a network share are not one app");
 }
 
+// A folder that many programs share is not a sign of one app.
+void PanelFolderRules() {
+    using enum PanelFixture::Traits;
+    PanelFixture pc;
+    auto folder = [&](const wchar_t* path, const wchar_t* company, const wchar_t* vendor) {
+        return PanelInstallFolder(path, company, vendor, pc.folders.roots);
+    };
+    for (auto [path, wanted] : {
+             std::pair{L"c:\\program files\\mouse\\bin\\agent.exe", L"c:\\program files\\mouse"},
+             {L"c:\\program files\\orbit\\browser\\app\\browser.exe", L"c:\\program files\\orbit\\browser"},
+             {L"c:\\program files\\orbit software\\mail\\mail.exe", L"c:\\program files\\orbit software\\mail"},
+             {L"c:\\program files\\orbit\\one.exe", L"c:\\program files\\orbit"},
+             {L"c:\\program files\\orbital\\bin\\one.exe", L"c:\\program files\\orbital"},
+             {L"c:\\users\\u\\scoop\\apps\\one\\1.0\\one.exe", L"c:\\users\\u\\scoop\\apps\\one"},
+             {L"c:\\users\\u\\appdata\\local\\temp\\setup\\one.exe", L"c:\\users\\u\\appdata\\local\\temp\\setup"},
+             {L"c:\\users\\u\\appdata\\local\\temp\\one.exe", L""},
+             {L"c:\\tools\\one.exe", L""},
+             {L"d:\\soft\\one\\bin\\one.exe", L"d:\\soft\\one"},
+             {L"c:\\orbit games\\race\\race.exe", L"c:\\orbit games\\race"},
+             {L"d:\\library\\steamapps\\common\\race\\bin\\race.exe", L"d:\\library\\steamapps\\common\\race"},
+             {L"d:\\one.exe", L""}}) {
+        auto result = folder(path, L"orbit software inc.", L"orbit");
+        if (result != wanted) std::wcout << path << L" -> " << result << L"\n";
+        Check(result == wanted, "the folder of one program");
+    }
+
+    AddPanelWindows(pc);
+    pc.Add(20, 10, 2, L"C:\\tools\\viewer.exe", L"Viewer", L"One Company", Window);
+    pc.Add(21, 11, 2, L"C:\\tools\\monitor.exe", L"Monitor", L"Two Company");
+    pc.Want(21, L"Monitor", "programs side by side in one folder are not one app");
+    pc.Add(22, 10, 2, L"C:\\Program Files\\Bundle\\editor.exe", L"Editor", L"One Company", Window);
+    pc.Add(23, 11, 2, L"C:\\Program Files\\Bundle\\driver\\agent.exe", L"Driver Agent", L"Two Company");
+    pc.Add(24, 11, 2, L"C:\\Program Files\\Bundle\\unsigned.exe", L"Unsigned", L"");
+    pc.Want(23, L"Driver Agent", "a program of another company is not a part of the app");
+    pc.Want(24, L"Unsigned", "nor is one of an unknown company");
+    pc.Add(25, 11, 2, L"C:\\Program Files\\Bundle\\update.exe", L"Update", L"One Company");
+    pc.Want(25, L"Editor", "one of the same company is");
+    pc.Add(26, 10, 2, L"C:\\Orbit Games\\Launcher\\launcher.exe", L"Launcher", L"Orbit Games", Window);
+    pc.Add(27, 11, 2, L"C:\\Orbit Games\\Night Town\\service.exe", L"Night Town", L"Orbit Games");
+    pc.Want(27, L"Night Town", "a game in the company's folder is not its launcher");
+
+    // The parts of a browser that a finished script left behind.
+    const wchar_t* browser = L"C:\\Program Files\\Orbit\\Browser\\browser.exe";
+    pc.Add(30, 779, 3, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    pc.Add(31, 30, 4, browser, L"Orbit Browser", L"Orbit Inc.", Headless);
+    pc.Add(32, 31, 5, browser, L"Orbit Browser", L"Orbit Inc.");
+    Check(pc.Group(31).key == L"tools" && pc.Group(32).key == L"tools", "a browser without windows stays in one row");
+
+    for (auto [command, headless] : {
+             std::pair{L"browser.exe --headless", true}, {L"\"C:\\a b\\browser.exe\" --x=1 --headless=new --y", true},
+             {L"browser.exe -headless", true}, {L"browser.exe https://a.test/?q=x--headless", false},
+             {L"browser.exe \"https://a.test/a --headless b\"", false}, {L"browser.exe -- --headless", false},
+             {L"browser.exe --single-argument https://a.test/ --headless", false},
+             {L"browser.exe --headless-mode", false}, {L"", false}, {L"\"browser.exe", false}})
+        Check(PanelSwitchIsHeadless(command) == headless, "only a switch makes a browser headless");
+}
+
 void PanelNames() {
     Check(CleanPanelName(L" Core(TM) Tool\u00AE (x64) ") == L"Core Tool", "marks are not part of a name");
     Check(CleanPanelName(L"Racer 64") == L"Racer 64" && CleanPanelName(L"  ").empty(), "a number can be part of a name");
@@ -173,6 +230,11 @@ void PanelNames() {
               PanelProcessorName(L"Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz") == L"Intel Core i7-9700K" &&
               PanelProcessorName(L"13th Gen Intel(R) Core(TM) i5-13600K") == L"13th Gen Intel Core i5-13600K",
           "short processor names");
+    Check(PanelProcessorName(L"Intel(R) Xeon(R) CPU E5-2670 v3 @ 2.30GHz") == L"Intel Xeon E5-2670 v3" &&
+              PanelProcessorName(L"Intel(R) Core(TM) i7 CPU         920  @ 2.67GHz") == L"Intel Core i7 920" &&
+              PanelProcessorName(L"AMD Ryzen 7 5800H with Radeon Graphics         ") == L"AMD Ryzen 7 5800H" &&
+              PanelProcessorName(L"AMD Ryzen AI 9 HX 370 w/ Radeon 890M") == L"AMD Ryzen AI 9 HX 370",
+          "the model stays wherever it stands");
 
     auto named = [](const wchar_t* description, const wchar_t* product) {
         PanelProcess process;
@@ -201,6 +263,33 @@ void PanelNames() {
     Check(pc.Group(200).members.size() == 2, "background parts of one company and folder are one row");
     add(202, L"options.exe", L"Settings", PanelFixture::Window);
     pc.Want(201, L"Settings", "the program with a window names the row");
+    const wchar_t* package = L"Vendor.Notes_abc";
+    pc.Add(210, 12, 5, L"C:\\Program Files\\WindowsApps\\Vendor.Notes_1\\sync.exe", L"Sync", L"Vendor", 0, package).appName = L"Notes Sync";
+    pc.Add(211, 12, 6, L"C:\\Program Files\\WindowsApps\\Vendor.Notes_1\\notes.exe", L"Notes", L"Vendor", PanelFixture::Window, package).appName = L"Notes";
+    pc.Want(210, L"Notes", "a package goes by its app with a window, not by a helper");
+}
+
+void PanelHistoryGaps() {
+    PanelHistories histories;
+    PanelApp app;
+    app.key = L"One";
+    PanelTick tick;
+    tick.apps[L"One"].cpu = 7;
+    auto start = SampleTime::clock::now();
+    auto refresh = [&](int second, bool running) {
+        ExtendPanelHistories(histories, running ? std::vector{app} : std::vector<PanelApp>{}, tick,
+                             start + std::chrono::seconds(second));
+    };
+    for (int second : {0, 1}) refresh(second, true);
+    for (int second : {2, 3, 4}) refresh(second, false);
+    refresh(5, true);
+    auto& samples = histories.at(L"One");
+    Check(samples.size() == 4 && samples[1].second == 7 && std::isnan(samples[2].second) && samples[3].second == 7,
+          "the time without the app is one gap in its graph");
+    refresh(200, false);
+    Check(histories.at(L"One").size() == 1, "old samples leave");
+    refresh(300, false);
+    Check(histories.empty(), "and an app that is gone is forgotten");
 }
 
 void PanelLoads() {
@@ -371,8 +460,8 @@ void PanelTotalsFeed() {
     g_panelOpen = false;
     Check(g_panelSources.disks.size() == 1 && g_panelSources.gpuName == L"Test GPU", "an open panel describes the hardware");
     const PanelDisk& disk = g_panelSources.disks[0];
-    Check(disk.model == L"Test Drive" && disk.ssd && disk.system && disk.totalGb > 0 && Contains(disk.volumes, L":") &&
-              Near(disk.readMb, 3) && Near(disk.writeMb, 5) && Near(disk.active, 25), "a drive with its volumes and speed");
+    Check(disk.model == L"Test Drive" && disk.ssd == true && disk.system && disk.totalGb > 0 && Contains(disk.volumes, L":") &&
+              Near(disk.readMb, 3) && Near(disk.writeMb, 5) && Near(disk.active.value(), 25), "a drive with its volumes and speed");
 
     // The usual number counts turbo speed; the apps can't add up to it.
     ResetPdh();
@@ -461,7 +550,22 @@ void PanelStuckDrive() {
     CloseMetricSources();
 }
 
+template <class Condition>
+bool PanelUntil(Condition condition) {
+    for (int i = 0; i < 1000 && !condition(); i++) Sleep(10);
+    return condition();
+}
+
 void PanelSamplerLifecycle() {
+    auto quick = [](auto action) {
+        auto started = SampleTime::clock::now();
+        action();
+        return SampleTime::clock::now() - started < std::chrono::milliseconds(100);
+    };
+    auto ended = [] {
+        std::lock_guard lock(g_panelSamplerMutex);
+        return g_panelSamplerDone;
+    };
     Check(!LatestPanelData(), "no data before the first opening");
     g_unloading = true;
     Check(!StartPanelSampler() && !g_panelSampler && !g_panelOpen, "nothing starts during an unload");
@@ -471,7 +575,38 @@ void PanelSamplerLifecycle() {
         Check(MetricsInterval(ModSettings{}) == std::chrono::seconds(1), "an open panel is refreshed every second");
         Sleep(delay);
         StopPanelSampler();
-        Check(!g_panelSampler && !g_panelSamplerStopEvent && !LatestPanelData() && !g_panelOpen, "a stop leaves nothing");
+        Check(!LatestPanelData() && !g_panelOpen, "a stop leaves no data");
     }
     StopPanelSampler();
+    Check(PanelUntil(ended), "the thread of a closed panel ends by itself");
+
+    // The thread of the taskbar never waits for a slow file.
+    fake::fileStuck = true;
+    Check(StartPanelSampler() && !ended(), "it starts again");
+    Check(PanelUntil([] { return fake::fileQuestions > 0; }), "a program is on a slow drive");
+    Check(quick([] { StopPanelSampler(); }), "closing does not wait for the drive");
+    Check(quick([] { StartPanelSampler(); }) && !LatestPanelData(), "nor does the next opening");
+    fake::fileStuck = false;
+    SetEvent(fake::fileAnswers);
+    Check(PanelUntil([] { auto data = LatestPanelData(); return data && data->appsReady; }),
+          "the same thread goes on with the open panel");
+
+    ResetEvent(fake::fileAnswers);
+    WidgetPanel panel;
+    panel.iconJob = std::make_unique<PanelIconJob>();
+    panel.iconJob->thread = std::thread([job = panel.iconJob.get()] {
+        WaitForSingleObject(fake::fileAnswers, INFINITE);
+        job->done = true;
+    });
+    Check(quick([&] { LeavePanelIcons(panel); }) && !panel.iconJob && g_oldPanelIcons,
+          "a removed panel does not wait for its icons");
+    SetEvent(fake::fileAnswers);
+    Check(PanelUntil([] { return g_oldPanelIcons->done.load(); }), "the icons arrive late");
+    LeavePanelIcons(panel);
+    Check(!g_oldPanelIcons, "the next panel that goes takes them along");
+    JoinPanelIcons();
+    JoinPanelSampler();
+    Check(!g_oldPanelIcons && !g_panelSampler && !g_panelSamplerWakeEvent && !g_panelOpen && !LatestPanelData(),
+          "an unload leaves nothing");
+    JoinPanelSampler();
 }

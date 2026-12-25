@@ -85,6 +85,13 @@ for anchor, replacement in {
     "wchar_t text[8]{};":
         "return panelTest::ukrainian ? L\",\" : L\".\";\n    wchar_t text[8]{};",
     "ShellExecuteExW(&info)": "++panelTest::launches",
+    # One failure while the panel is built, one between the two lists of rows.
+    "auto rest = PanelPart<StackPanel>(p, L\"Rest\");":
+        "auto rest = PanelPart<StackPanel>(p, L\"Rest\");\n"
+        "    if (std::exchange(panelTest::failBuild, false)) throw std::bad_alloc();",
+    "shown.insert(shown.begin() + i, wanted[i]);":
+        "if (std::exchange(panelTest::failRows, false)) throw std::bad_alloc();\n"
+        "                shown.insert(shown.begin() + i, wanted[i]);",
     "(contrast.dwFlags & HCF_HIGHCONTRASTON);":
         "(panelTest::contrast || (contrast.dwFlags & HCF_HIGHCONTRASTON));",
 }.items():
@@ -95,6 +102,7 @@ hooks = """namespace panelTest {
 std::shared_ptr<const PanelData> data;
 std::vector<PanelTotals> totals;
 bool live = false, ukrainian = false, contrast = false, running = false;
+bool failBuild = false, failRows = false;
 int starts = 0, launches = 0;
 std::shared_ptr<const PanelData> Latest() { return live ? LatestPanelData() : data; }
 std::vector<PanelTotals> Totals() { return live ? PanelTotalsHistory() : totals; }

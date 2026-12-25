@@ -127,7 +127,8 @@ void Measure(int refreshes, bool printApps) {
     for (const PanelDisk& disk : data->disks) {
         std::printf("disk: ssd %d, system %d, %.0f of %.0f GB free, active %.1f%%, "
                     "read %.1f, write %.1f MB/s, %.0f C\n",
-                    disk.ssd, disk.system, disk.freeGb, disk.totalGb, disk.active,
+                    disk.ssd ? *disk.ssd : -1, disk.system, disk.freeGb, disk.totalGb,
+                    disk.active.value_or(-1),
                     disk.readMb, disk.writeMb, disk.temp.value_or(-1));
     }
     Expect(!unnamed, "every app has a name");
@@ -188,7 +189,7 @@ void Lifecycle() {
     std::printf("opened and closed 16 times: start up to %.1f ms, stop up to %.1f "
                 "ms, handles %lu -> %lu\n",
                 slowestStart, slowestStop, before, after);
-    Expect(slowestStop < 1000, "closing takes less than a second");
+    Expect(slowestStop < 50, "closing waits for nothing");
     Expect(after < before + 20, "no handles are left behind");
 
     StartPanelSampler();
@@ -206,7 +207,8 @@ void Lifecycle() {
                 shown, Milliseconds(Clock::now() - opened));
     Expect(data && data->appsReady && SumsMatch(*data),
            "a reopened panel gets its data");
-    StopPanelSampler();
+    JoinPanelSampler();
+    Expect(!g_panelSampler && !LatestPanelData(), "an unload leaves nothing");
 }
 
 }  // namespace

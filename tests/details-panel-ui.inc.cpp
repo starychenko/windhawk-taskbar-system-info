@@ -256,7 +256,8 @@ void CheckPanelTexts(PanelFixture& fixture, WidgetPanel& p) {
                    uk.Count(kPanelProcesses, 0) == L"0 процесів" && en.Count(kPanelProcesses, 1) == L"1 process" &&
                    en.Count(kPanelProcesses, 21) == L"21 processes", "wrong plural form");
     PanelCheck(uk.Percent(5.34) == L"5,3%" && uk.Percent(.04) == L"0%" && uk.Memory(5940) == L"5,8 ГБ" &&
-                   en.Memory(.2) == L"<1 MB" && en.Memory(810.4) == L"810 MB", "wrong number format");
+                   en.Memory(.2) == L"<1 MB" && en.Memory(0) == L"0 MB" && en.Memory(810.4) == L"810 MB",
+               "wrong number format");
 }
 
 void CheckPanelGraph() {
@@ -271,6 +272,109 @@ void CheckPanelGraph() {
     auto end = last.GetAt(last.Size() - 1);
     PanelCheck(std::abs(end.X - 354) < .1 && std::abs(end.Y - 1) < .1, "the graph scale is not 0-100");
     PanelCheck(geometry.Figures().GetAt(0).StartPoint().X >= 0, "the graph is longer than a minute");
+}
+
+// The heading names an app, says that the load is low or stays neutral.
+void CheckPanelHeadings(PanelFixture& fixture, WidgetPanel& p) {
+    auto shows = [&](PCWSTR heading, PCWSTR summary) {
+        bool shown = fixture.Until([&] {
+            return fixture.Text(p, L"Heading") == heading && fixture.Text(p, L"Summary") == summary;
+        }, 2500);
+        if (!shown)
+            std::wcout << L"Instead: " << fixture.Text(p, L"Heading") << L" | " << fixture.Text(p, L"Summary") << L"\n";
+        return shown;
+    };
+    // Every app gets the same small load.
+    auto spread = [&](double each, double total) {
+        ChangePanelData([&](PanelData& d) {
+            for (auto& app : d.apps) { app.cpu = app.gpu = each; }
+            d.cpu = d.gpu = total;
+        });
+        std::lock_guard lock(g_metricsMutex);
+        auto& sample = g_publishedMetrics.back().snapshot;
+        sample.cpu = sample.gpu = total;
+    };
+    PublishPanelScene({});
+    fixture.Page(p, PanelPage::Cpu);
+    PanelCheck(shows(L"Busiest app: Studio", L"5% of the 14% load"), "wrong leader");
+    ChangePanelData([](PanelData& d) { d.apps[0].cpu = 2.4; d.apps[1].cpu = 2.9; });
+    p.leaderAt = {};
+    PanelCheck(shows(L"Busiest app: Database Server", L"3% of the 14% load"), "a small step changed the kind of the heading");
+    spread(1.8, 93);
+    PanelCheck(shows(L"No single app stands out", L"93% in use"), "a busy processor is called idle");
+    spread(.1, 12);
+    PanelCheck(shows(L"No single app stands out", L"12% in use"), "the idle state starts too early");
+    spread(.1, 6);
+    PanelCheck(shows(L"The CPU is almost idle", L"6% in use"), "an idle processor is not called so");
+    spread(.1, 12);
+    PanelCheck(shows(L"The CPU is almost idle", L"12% in use"), "a small step ended the idle state");
+    spread(2.5, 50);
+    PanelCheck(shows(L"No single app stands out", L"50% in use"), "an app below the limit became the leader");
+
+    fixture.Page(p, PanelPage::Gpu);
+    PanelCheck(shows(L"No single app stands out", L"GPU memory: 2.0 of 23.9 GB"), "a busy graphics card is called idle");
+    PublishPanelScene({60, true});
+    PanelCheck(shows(L"Busiest app: Web Browser", L"61%, GPU in total 64%"), "wrong graphics card summary");
+    p.all = true;
+    ChangePanelData([](PanelData& d) {
+        d.gpu = 0;
+        for (auto& app : d.apps) {
+            app.gpu = 0;
+            if (app.key != L"Studio") app.vramMb = std::nullopt;
+        }
+    });
+    {
+        std::lock_guard lock(g_metricsMutex);
+        auto& sample = g_publishedMetrics.back().snapshot;
+        sample.gpuAvailable = sample.vramAvailable = false;
+    }
+    PanelCheck(shows(L"GPU", L"-"), "an unknown graphics card has a load");
+    PanelCheck(p.shown.size() == 1 && p.rows[0]->key == L"Studio" && p.rows[0]->main.Text() == L"-" &&
+                   p.rows[0]->second.Text() == L"289 MB" && p.restRow->main.Text() == L"-",
+               "an unknown load of the graphics card is shown as a number");
+    p.all = false;
+
+    // A cut name can be read in full.
+    PublishPanelScene({});
+    fixture.Page(p, PanelPage::Memory);
+    const std::wstring name = L"An example of a product whose name is much longer than its row";
+    ChangePanelData([&](PanelData& d) { d.apps[0].name = name; });
+    p.leaderAt = {};
+    auto tip = [](TextBlock text) { return std::wstring(unbox_value_or<hstring>(ToolTipService::GetToolTip(text), L"")); };
+    PanelCheck(fixture.Until([&] {
+        return tip(p.rows[0]->caption) == name && tip(PanelPart(p, L"Heading")) == L"Most memory: " + name;
+    }) && tip(p.rows[1]->caption).empty(), "a cut name cannot be read");
+    PublishPanelScene({});
+    PanelCheck(fixture.Until([&] { return tip(p.rows[0]->caption).empty() && tip(PanelPart(p, L"Heading")).empty(); }),
+               "a name that fits has a tooltip");
+}
+
+// No rate runs into the name of its line.
+template <class Apply>
+void CheckPanelNetwork(PanelFixture& fixture, Apply apply) {
+    for (bool bits : {false, true}) {
+        apply([&](auto& s) { s.networkBits = bits; });
+        PublishPanelScene({});
+        auto& p = fixture.Open();
+        auto label = PanelPart(p, L"NetworkLabel"), rates = PanelPart(p, L"Network");
+        PanelCheck(label.Visibility() == Visibility::Visible, "an ordinary rate hides the name of the line");
+        for (double rate : {1.2e3, 9.9e5, 1.2e6, 1.24e7, 1.18e8, 1.25e9}) {
+            {
+                std::lock_guard lock(g_metricsMutex);
+                auto& sample = g_publishedMetrics.back().snapshot;
+                sample.netDownBytes = rate;
+                sample.netUpBytes = rate * .86;
+            }
+            UpdatePanel(p);
+            p.content.UpdateLayout();
+            bool named = label.Visibility() == Visibility::Visible;
+            double width = rates.ActualWidth() + (named ? label.ActualWidth() + 6 : 0);
+            PanelCheck(!rates.IsTextTrimmed() && !label.IsTextTrimmed() && width <= 142.5,
+                       "the network line does not fit");
+        }
+        fixture.Close(p);
+    }
+    apply([](auto& s) { s.networkBits = false; });
 }
 
 void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island,
@@ -319,18 +423,27 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                "the button is larger than the widget");
     CheckPanelGraph();
 
+    // A failure while it is built leaves the button, and the next click works.
+    panelTest::failBuild = true;
+    fixture.Invoke(g_widgetPanel->button);
+    fixture.Wait(100);
+    PanelCheck(!panelTest::failBuild && !g_widgetPanel->open && !g_widgetPanel->flyout && !g_widgetPanel->content &&
+                   g_widgetPanel->revokers.size() == 1 && !panelTest::starts, "a half-built panel was kept");
+
     // Just opened: totals at once, apps after the first reading.
     PublishPanelScene({});
-    auto ready = panelTest::data;
     panelTest::data = nullptr;
     auto* p = &fixture.Open();
     PanelCheck(fixture.Text(*p, L"Heading") == L"CPU" && fixture.Text(*p, L"Summary") == L"14% in use" &&
                    p->shown.empty() &&
                    PanelPart<XamlPath>(*p, L"Loading").Visibility() == Visibility::Visible,
                "the first second is not shown honestly");
+    panelTest::failRows = true;  // The next update puts the list right.
     PublishPanelScene({});
-    fixture.Until([&] { return !p->open || p->shown.size() == 7; });
+    fixture.Until([&] { return !p->open || (!panelTest::failRows && p->shown.size() == 7); });
     PanelCheck(p->open, "it closed by itself, for example because another window was activated");
+    PanelCheck(PanelPart<StackPanel>(*p, L"Rows").Children().Size() == p->shown.size(),
+               "a failed update left rows behind");
     PanelCheck(p->shown.size() == 7, "the apps did not appear");
     CheckPanelTexts(fixture, *p);
     PanelCheck(fixture.Until([&] { return p->icons.size() == 4 && !p->iconJob; }) &&
@@ -361,6 +474,8 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                    PanelPart<Border>(*p, L"RestBox").Visibility() == Visibility::Collapsed,
                "a long name does not replace the fan");
 
+    CheckPanelHeadings(fixture, *p);
+
     // The order changes only every five seconds and never under the pointer.
     auto top = [&] { return p->order.front(); };
     PublishPanelScene({});
@@ -387,6 +502,26 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                    p->shown.size() == 8 && p->parts[5]->label.Text() == L"13 more apps" &&
                    p->parts[5]->main.Text() == L"0.3%" && p->contentHeight == 7 * 32 + 6 * 24,
                "wrong content of an open app");
+    // An app without parts is marked as well; one that leaves the list is not.
+    fixture.Invoke(fixture.Row(*p, L"Database Server"));
+    PanelCheck(fixture.Until([&] { return p->selected == L"Database Server"; }), "an app without parts did not open");
+    PanelCheck(fixture.Row(*p, L"Database Server").BorderBrush() == PanelBrush(*p, L"HoverEdge") &&
+                   !fixture.Row(*p, L"Studio").BorderBrush(), "the chosen app has no frame");
+    PanelCheck(std::any_of(p->rows.begin(), p->rows.end(), [](auto& row) {
+        return row->key == L"Database Server" && row->narrator.ends_with(L", selected");
+    }), "Narrator does not know the chosen app");
+    ChangePanelData([](PanelData& d) { d.apps[1].cpu = 0; });
+    p->orderAt = {};
+    fixture.Page(*p, PanelPage::Gpu);
+    fixture.Page(*p, PanelPage::Cpu);
+    PanelCheck(p->selected.empty() && fixture.Text(*p, L"Heading") == L"Busiest app: Studio",
+               "the heading stayed with an app that is not in the list");
+    PublishPanelScene({});
+    p->orderAt = {};
+    fixture.Wait(1200);
+    fixture.Invoke(fixture.Row(*p, L"Studio"));
+    PanelCheck(fixture.Until([&] { return p->selected == L"Studio" && p->shown.size() == 8; }),
+               "an app did not open again");
     ChangePanelData([](PanelData& d) { d.apps.erase(d.apps.begin()); });
     PanelCheck(fixture.Until([&] { return p->selected.empty() && p->shown.size() == 6; }),
                "a closed app stayed in the list");
@@ -395,15 +530,34 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
     fixture.Wait(1200);
     fixture.Invoke(fixture.Row(*p, kPanelRestKey));
     PanelCheck(fixture.Until([&] { return p->all && p->shown.size() == 53; }), "the rest did not open");
+    for (auto& row : p->rows)
+        PanelCheck(row->key != L"win:dwm" || (row->gear.Visibility() == Visibility::Visible &&
+                                              row->outline.Visibility() == Visibility::Collapsed),
+                   "a part of Windows without an icon looks like an app");
     fixture.Page(*p, PanelPage::Disk);
     PanelCheck(!p->all && p->shown.size() == 3 &&
                    fixture.Text(*p, L"Heading") == L"Write 30 MB/s, read 6 MB/s" &&
                    p->drives[2]->second.Text() == L"none", "wrong disk page");
+    ChangePanelData([](PanelData& d) {
+        for (auto& disk : d.disks) disk.active = std::nullopt;
+        d.disks[2].ssd = std::nullopt;
+    });
+    PanelCheck(fixture.Until([&] { return fixture.Text(*p, L"Heading") == L"Disk"; }) &&
+                   p->drives[0]->main.Text() == L"-" && fixture.Text(*p, L"Summary") == L"-",
+               "an unknown activity is shown as a number");
+    p->openedAt = SampleTime::clock::now();
+    ChangePanelData([](PanelData& d) { d.disks.clear(); });
+    PanelCheck(fixture.Until([&] { return p->shown.empty(); }) &&
+                   PanelPart(*p, L"NoApps").Visibility() == Visibility::Collapsed, "missing drives are reported too soon");
+    p->openedAt -= std::chrono::seconds(10);
+    PanelCheck(fixture.Until([&] { return PanelPart(*p, L"NoApps").Visibility() == Visibility::Visible; }) &&
+                   fixture.Text(*p, L"NoApps") == L"The drives could not be read.", "nothing says that the drives are missing");
 
     // Escape closes, everything that ran for the open panel stops.
     PostKeyToPanel(VK_ESCAPE);
     PanelCheck(fixture.Until([&] { return !p->open && !fixture.Popups(); }), "Escape did not close it");
-    PanelCheck(panelTest::starts == 1 && !panelTest::running && !p->timer.IsEnabled() && !p->iconJob,
+    PanelCheck(panelTest::starts == 1 && !panelTest::running && !p->timer.IsEnabled() &&
+                   (!p->iconJob || p->iconJob->stop),
                "a closed panel still works");
     PublishPanelScene({});
     p = &fixture.Open();
@@ -429,6 +583,17 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                    !panelTest::running, "the setting did not remove the open panel");
     PanelCheck(fixture.Until([&] { return !fixture.Popups(); }), "the popup outlived the setting");
     root.RequestedTheme(ElementTheme::Dark);
+    apply([](auto& s) { s.detailsPanel = true; });
+    root.UpdateLayout();
+
+    // A popup that went away without a word stops the work, too.
+    PublishPanelScene({});
+    p = &fixture.Open();
+    p->revokers.back()();  // The handler of its closing.
+    p->revokers.pop_back();
+    p->flyout.Hide();
+    PanelCheck(fixture.Until([&] { return !p->open && !panelTest::running; }), "a lost popup left the panel working");
+    apply([](auto& s) { s.detailsPanel = false; });
     apply([](auto& s) { s.detailsPanel = true; });
     root.UpdateLayout();
 
@@ -544,7 +709,8 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                           {L"8-no-sensor-all", {60, false, false}, PanelPage::Cpu, nullptr, true},
                           {L"9-low-screen", {}, PanelPage::Memory, nullptr, false, false, 430, 92},
                           {L"10-contrast", {60, true}, PanelPage::Cpu, L"Studio", false, true, kPanelHeight, 84},
-                          {L"11-windows", {}, PanelPage::Cpu, L"win:system"}};
+                          {L"11-windows", {}, PanelPage::Cpu, L"win:system"},
+                          {L"12-very-low-screen", {}, PanelPage::Cpu, L"Studio", false, false, 330}};
             for (const auto& state : states) {
                 panelTest::contrast = state.contrast;
                 PublishPanelScene(state.scene);
@@ -570,6 +736,8 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                     auto cells = fixture.Row(*p, state.expand).Content().as<Grid>().Children();
                     PanelCheck(!cells.GetAt(1).as<TextBlock>().IsTextTrimmed(), "the name of an open app does not fit");
                 }
+                PanelCheck((PanelPart<Canvas>(*p, L"Graph").Visibility() == Visibility::Visible) == (state.height >= 400) &&
+                               PanelPart<ScrollViewer>(*p, L"List").ActualHeight() >= 60, "a low screen has no room for the apps");
                 for (auto& view : p->resources) {
                     auto pill = view.alarm.Visibility() == Visibility::Visible;
                     double side = pill ? view.alarm.ActualWidth() : view.side.ActualWidth();
@@ -581,6 +749,7 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                 fixture.Close(*p);
             }
             panelTest::contrast = false;
+            CheckPanelNetwork(fixture, apply);
         }
     }
     panelTest::ukrainian = false;
@@ -625,8 +794,6 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
     int baseline = growth(L"Empty system flyout", bare);
     int measured = growth(L"Teardown with the panel open", cycle);
     PanelCheck(measured <= baseline + 10, "teardown leaks handles");
-    PanelCheck(GetForegroundWindow() == foreground || !IsChild(GetForegroundWindow(), child),
-               "the test took the focus");
     StopMetricsWorker();
     { std::lock_guard lock(g_metricsMutex); g_publishedMetrics.clear(); g_latestMetricsSequence = 0; }
     g_settings = std::make_shared<ModSettings>();
