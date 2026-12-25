@@ -4633,16 +4633,16 @@ std::optional<D3DKMT_HANDLE> GetD3dkmtAdapterHandle(
     return g_cachedD3dkmtAdapterHandle;
 }
 
-void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
-                               const ModSettings& settings) {
-    if (snapshot.gpuTemp || !g_d3dkmtOpenAdapterFromLuid ||
-        !g_d3dkmtQueryAdapterInfo || !g_d3dkmtCloseAdapter) {
-        return;
+std::optional<D3DKMT_ADAPTER_PERFDATA> ReadGpuPerfData(
+    const ModSettings& settings) {
+    if (!g_d3dkmtOpenAdapterFromLuid || !g_d3dkmtQueryAdapterInfo ||
+        !g_d3dkmtCloseAdapter) {
+        return std::nullopt;
     }
 
     auto adapter = GetGpuAdapterInfo(settings.gpuAdapter);
     if (!adapter) {
-        return;
+        return std::nullopt;
     }
 
     if (!g_gpuTemperatureRetry.adapterLuid ||
@@ -4653,12 +4653,12 @@ void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
     }
     if (std::chrono::steady_clock::now() <
         g_gpuTemperatureRetry.nextAttempt) {
-        return;
+        return std::nullopt;
     }
 
     auto adapterHandle = GetD3dkmtAdapterHandle(*adapter);
     if (!adapterHandle) {
-        return;
+        return std::nullopt;
     }
 
     D3DKMT_ADAPTER_PERFDATA perfData{};
@@ -4674,13 +4674,23 @@ void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
     if (status != 0 || perfData.Temperature == 0 ||
         perfData.Temperature > 2000) {
         DeferGpuTemperatureRetry(status);
-        return;
+        return std::nullopt;
     }
 
     g_gpuTemperatureRetry.failures = 0;
     g_gpuTemperatureRetry.nextAttempt = {};
-    snapshot.gpuTemp = perfData.Temperature / 10.0;
-    snapshot.gpuTempProvider = TemperatureProvider::WindowsD3dkmt;
+    return perfData;
+}
+
+void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
+                               const ModSettings& settings) {
+    if (snapshot.gpuTemp) {
+        return;
+    }
+    if (auto perfData = ReadGpuPerfData(settings)) {
+        snapshot.gpuTemp = perfData->Temperature / 10.0;
+        snapshot.gpuTempProvider = TemperatureProvider::WindowsD3dkmt;
+    }
 }
 
 bool MatchesGpuAdapter(const std::wstring& instance,
