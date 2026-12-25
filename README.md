@@ -350,9 +350,10 @@ HWiNFO, LibreHardwareMonitor and Core Temp are optional and are not bundled with
 the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or
 `CPU Package`. If LibreHardwareMonitor lists no package temperature, `Core Max`
 is next. Some older Ryzen and Threadripper processors list `Tctl` and `Tdie`
-separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching prefers `GPU Temperature` for the selected adapter. On a
-multi-GPU system, use the adapter and temperature filters if automatic matching
-picks the wrong sensor. The temperature filters apply to HWiNFO and
+separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching
+prefers `GPU Temperature` for the selected adapter. On a multi-GPU system, use
+the adapter and temperature filters if automatic matching picks the wrong
+sensor. The temperature filters apply to HWiNFO and
 LibreHardwareMonitor. If Windows has never supplied an adapter identity and no
 adapter filter is set, HWiNFO uses its generic GPU-temperature match, and
 LibreHardwareMonitor is used only if it lists a single graphics card.
@@ -409,11 +410,14 @@ distinctive part of its HWiNFO name. Otherwise, leave the filters empty.
 
 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
 is an open-source alternative without a 12-hour session limit. The mod reads it
-through its web server, which is off until you turn it on. Use version 0.9.3 or
-newer.
+through its web server, which is off until you turn it on. Use version 0.9.5 or
+newer. Versions 0.9.3 and 0.9.4 also work, but they read CPU temperatures through
+the WinRing0 driver, which
+[Microsoft Defender reports as vulnerable](https://support.microsoft.com/windows/security/threat-malware-protection/microsoft-defender-antivirus-alert-vulnerabledriver-winnt-winring0)
+and can block.
 
-1. Run LibreHardwareMonitor as administrator. Otherwise it cannot read most CPU
-   temperatures.
+1. Run LibreHardwareMonitor. If it offers to install the PawnIO driver, accept:
+   CPU temperatures need it.
 2. Turn on **Options > Remote Web Server > Run**.
 3. Keep the mod on **Automatic**, or select **LibreHardwareMonitor** to use only
    that program.
@@ -425,8 +429,11 @@ same computer. You should see text with the names of your sensors. If you don't:
 
 - If you changed the port in LibreHardwareMonitor, enter the same number in
   **LibreHardwareMonitor port**.
-- The port dialog of version 0.9.4 and newer also selects a network address. The
-  server must answer on `127.0.0.1`; an address of your local network does not.
+- If the page says **Bad Request - Invalid Hostname**, the server is bound to an
+  address of your local network. Open **Options > Remote Web Server > Interface /
+  Port** and choose `127.0.0.1` if it is listed, otherwise `0.0.0.0`, which means
+  every address of this computer and is the default. Version 0.9.4 lists neither
+  of them, so update it.
 - After changing the port or address, turn **Run** off and on again.
 - Leave authentication off. The mod does not send a user name or password.
 
@@ -511,7 +518,7 @@ threshold is kept above its warning threshold. Alerts only change the display.
 | What you see | What to check |
 | --- | --- |
 | Temperature stays at `--°C` | Windows may not expose that sensor. Set up HWiNFO, LibreHardwareMonitor or Core Temp and confirm it is running. Leave Automatic mode on. |
-| LibreHardwareMonitor is running, but its temperatures are missing | Turn on Options > Remote Web Server > Run and open `http://127.0.0.1:8085/data.json`. Check the port, turn authentication off and run the program as administrator. The Windhawk log names the reason. |
+| LibreHardwareMonitor is running, but its temperatures are missing | Turn on Options > Remote Web Server > Run and open `http://127.0.0.1:8085/data.json`. Check the port and network address, and turn authentication off. If only the CPU temperature is missing, restart the program and accept the PawnIO driver. The Windhawk log names the reason. |
 | HWiNFO stops after about 12 hours | Re-enable Shared Memory, use Gadget Registry, switch to LibreHardwareMonitor or Core Temp, or let Automatic use Windows readings. |
 | GPU temperature belongs to another card | Set GPU adapter filter, then GPU temperature sensor filter if needed. |
 | GPU or VRAM stays at `--` after a driver update | Allow up to one minute for adapter refresh or a fresh-counter probe, plus a few samples to establish a baseline. Check the Windhawk log; reload the mod if Windows still supplies no valid readings. |
@@ -588,7 +595,8 @@ reordering, sparse registry entries, locale-independent numbers, GPU-query
 recovery, placement, spacing, hotkeys, saved profiles, cancellation and rollback.
 The LibreHardwareMonitor client also runs against a small server on an ephemeral
 loopback port that refuses, stays silent, drips, redirects, asks for credentials,
-floods, or sends truncated and malformed data.
+floods, or sends truncated and malformed data. Failed allocations in the worker
+threads are simulated as well.
 It includes 100,000 generated placement/serialization/confirmation cases and
 invalid-engine recovery with a separate, delayed rate-counter probe.
 Native callbacks run on private hidden windows.
@@ -642,9 +650,10 @@ engine failures must exit with code 5. Missing engine instances count as idle
 It does not simulate a driver replacement or a physical monitor change.
 
 LibreHardwareMonitor is read on a separate thread that exists only while its
-readings are needed. One three-second limit covers the whole request, unloading
-interrupts it at any point, and the metrics thread only copies the last reading.
-Failed requests are repeated after 2, 4, 8, 16 and then every 30 seconds.
+readings are needed. It asks half a second before the sample that shows the
+answer. One three-second limit covers the whole request, unloading interrupts it
+at any point, and a sample only copies the last reading. Failed requests are
+repeated after 2, 4, 8, 16 and then every 30 seconds.
 
 Collection runs on a worker thread and the UI consumes completed snapshots. CPU
 and GPU queries are separate, so GPU recovery does not reset CPU readings.
