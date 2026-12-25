@@ -8705,9 +8705,11 @@ void InvalidateMonitorKeys() {
     g_monitorKeys.clear();
 }
 std::wstring SerializeProfiles(const PlacementProfiles& profiles) {
-    std::wstring result = L"1\n" + std::to_wstring(profiles.monitor) + L" " +
-                          std::to_wstring(profiles.offset) + L"\n" +
-                          profiles.target + L"\n";
+    // Portable Windhawk keeps this value in an INI file, which cannot hold a
+    // line break. '|' does not occur in monitor device paths.
+    std::wstring result = L"2|" + std::to_wstring(profiles.monitor) + L" " +
+                          std::to_wstring(profiles.offset) + L"|" +
+                          profiles.target + L"|";
     // Sorted output makes saves and corruption diagnostics reproducible.
     std::vector<std::pair<std::wstring, double>> ordered(
         profiles.positions.begin(), profiles.positions.end());
@@ -8718,16 +8720,20 @@ std::wstring SerializeProfiles(const PlacementProfiles& profiles) {
         if (converted.ec != std::errc{}) {
             continue;
         }
-        result += key + L"\t" + std::wstring(value, converted.ptr) + L"\n";
+        result += key + L"\t" + std::wstring(value, converted.ptr) + L"|";
     }
     return result;
 }
 std::optional<PlacementProfiles> ParseProfiles(const std::wstring& text) {
-    if (text.size() > 32767 || !text.starts_with(L"1\n")) {
+    // Versions up to 1.9.1 wrote the same records with line breaks.
+    const wchar_t recordEnd = text.starts_with(L"1\n") ? L'\n' : L'|';
+    if (text.size() > 32767 ||
+        (recordEnd == L'|' && !text.starts_with(L"2|"))) {
         return std::nullopt;
     }
     PlacementProfiles result;
-    size_t second = text.find(L'\n', 2), third = text.find(L'\n', second + 1);
+    size_t second = text.find(recordEnd, 2),
+           third = text.find(recordEnd, second + 1);
     if (second == std::wstring::npos || third == std::wstring::npos) {
         return std::nullopt;
     }
@@ -8756,7 +8762,8 @@ std::optional<PlacementProfiles> ParseProfiles(const std::wstring& text) {
         return std::nullopt;
     }
     for (size_t start = third + 1; start < text.size();) {
-        size_t stop = text.find(L'\n', start), tab = text.find(L'\t', start);
+        size_t stop = text.find(recordEnd, start),
+               tab = text.find(L'\t', start);
         if (stop == std::wstring::npos || tab == std::wstring::npos ||
             tab >= stop || tab == start) {
             return std::nullopt;
@@ -8804,7 +8811,7 @@ bool SavePlacementProfiles(const PlacementProfiles& profiles) {
         Wh_Log(L"Saved widget positions exceed the local storage size limit");
         return false;
     }
-    if (!Wh_SetStringValue(L"placement.v1", text.c_str())) {
+    if (!Wh_SetStringValue(L"placement.v2", text.c_str())) {
         Wh_Log(L"Saving widget position to local storage failed");
         return false;
     }
@@ -8817,7 +8824,13 @@ void LoadPlacementProfiles() {
     profiles.offset = settings->leftOffset;
     std::vector<wchar_t> buffer(32768);
     size_t length =
-        Wh_GetStringValue(L"placement.v1", buffer.data(), buffer.size());
+        Wh_GetStringValue(L"placement.v2", buffer.data(), buffer.size());
+    if (length == 0) {
+        // Nothing saved since the update from 1.9.1 or earlier. The old value
+        // is never changed, so an older version still finds its positions.
+        length =
+            Wh_GetStringValue(L"placement.v1", buffer.data(), buffer.size());
+    }
     if (length > 0 && length < buffer.size()) {
         if (auto parsed = ParseProfiles(buffer.data())) {
             profiles = std::move(*parsed);

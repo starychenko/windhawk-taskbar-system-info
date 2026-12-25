@@ -1340,7 +1340,7 @@ int wmain(int argc, wchar_t** argv) {
                     VerifyPreviewedWidget(&verification); return verification.fits;
                 }, [&] { ApplyWidgetSettings(); return true; }))
                 throw std::runtime_error("Saving a valid reserved preview changed its layout or position");
-            auto stored = ParseProfiles(uiStorage::values.at(L"placement.v1"));
+            auto stored = ParseProfiles(uiStorage::values.at(L"placement.v2"));
             if (!stored || stored->target != next->target || stored->positions != next->positions)
                 throw std::runtime_error("Verified reserved placement was not persisted");
             SetPlacementProfiles(*stored); ApplyWidgetSettings();
