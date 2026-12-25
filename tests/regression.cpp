@@ -40,6 +40,7 @@ BOOL KeepPreviewHidden(HWND, int) { return FALSE; }
 #undef UnmapViewOfFile
 #undef ReleaseMutex
 #undef CloseHandle
+#undef WSASocketW
 #undef RegOpenKeyExW
 #undef RegCloseKey
 #undef RegQueryValueExW
@@ -50,6 +51,7 @@ BOOL KeepPreviewHidden(HWND, int) { return FALSE; }
 #include <stdexcept>
 #include <clocale>
 #include <random>
+#include <functional>
 
 namespace {
 int checks = 0;
@@ -1417,6 +1419,7 @@ void NativeTemperatureRecovery() {
 }
 
 #include "temperature-providers.inc.cpp"
+#include "libre-hardware-monitor.inc.cpp"
 
 void PlacementClassOwnership() {
     for (auto name : {kMoveWindowClass, kPlacementWindowClass}) {
@@ -1718,6 +1721,16 @@ int main() {
         CoreTempReadings();
         ExplicitTemperatureSources();
         std::cout << "PASS: Core Temp units, TjMax, topology, frozen block and isolation of explicit sources\n";
+        CpuTemperatureScores();
+        std::cout << "PASS: CPU sensor choice is unchanged apart from a separate Tdie\n";
+        LhmDocuments();
+        LhmSensorChoice();
+        LhmHttpAnswers();
+        std::cout << "PASS: LibreHardwareMonitor documents, sensor choice and HTTP answers\n";
+        LhmSockets();
+        std::cout << "PASS: LibreHardwareMonitor client over loopback: refusal, silence, limits and cancellation\n";
+        LhmWorkerLifecycle();
+        std::cout << "PASS: LibreHardwareMonitor worker: demand, freshness, backoff, log and prompt stop\n";
         MoveWindowLifecycle();
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();

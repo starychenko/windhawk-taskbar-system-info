@@ -10,6 +10,7 @@
 #include <pdhmsg.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstring>
 #include <map>
@@ -245,6 +246,16 @@ inline LSTATUS RegistryValue(HKEY key, LPCWSTR name, LPDWORD reserved, LPDWORD t
     *bytes = required;
     return ERROR_SUCCESS;
 }
+// The LibreHardwareMonitor client is the module's only Winsock user. Tests that
+// do not serve it a local port must not reach one that belongs to the machine.
+inline std::atomic<bool> socketsAllowed{false};
+inline std::atomic<int> socketsOpened{0};
+inline SOCKET WSAAPI OpenSocket(int family, int type, int protocol,
+                                LPWSAPROTOCOL_INFOW info, GROUP group, DWORD flags) {
+    ++socketsOpened;
+    if (!socketsAllowed) { WSASetLastError(WSAEACCES); return INVALID_SOCKET; }
+    return WSASocketW(family, type, protocol, info, group, flags);
+}
 inline std::map<std::wstring, std::wstring> localStorage;
 inline bool localSaveFails = false;
 // Portable Windhawk keeps mod storage in an INI file, which has no line breaks:
@@ -285,6 +296,7 @@ inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
 #define UnmapViewOfFile fake::Unmap
 #define ReleaseMutex fake::Release
 #define CloseHandle fake::CloseHandleChecked
+#define WSASocketW fake::OpenSocket
 #define RegOpenKeyExW fake::OpenRegistry
 #define RegCloseKey fake::CloseRegistry
 #define RegQueryValueExW fake::RegistryValue

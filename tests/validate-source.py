@@ -164,6 +164,19 @@ def main() -> int:
     assert metadata.get("name:uk-UA")
     assert metadata.get("description:uk-UA")
 
+    # Windhawk links the mod with the options from its header. The local build
+    # and both test builds of the production source must link the same libraries.
+    libraries = re.findall(r"-l\w+", metadata["compilerOptions"])
+    assert "-lws2_32" in libraries
+    for script_path in (
+        BUILD_PATH,
+        ROOT / "tests" / "run-regression.ps1",
+        ROOT / "tests" / "run-ui-smoke.ps1",
+    ):
+        script = script_path.read_text(encoding="utf-8")
+        for library in libraries:
+            assert f"'{library}'" in script, f"{script_path.name} misses {library}"
+
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
     assert len(settings) == 35, f"Expected 35 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
@@ -320,6 +333,20 @@ def main() -> int:
         assert canonical_cpp(extract_cpp_function(source, helper_name)) == canonical_cpp(
             extract_cpp_function(metrics_smoke, helper_name)
         ), f"Smoke-test helper drifted from production: {helper_name}"
+    # LibreHardwareMonitor is asked over loopback by a client that cannot answer
+    # an authentication request or follow a redirect, on its own thread.
+    fetch = extract_cpp_function(source, "FetchLhmData")
+    assert "address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);" in fetch
+    assert "Authorization" not in source
+    assert source.count("WSASocketW(") == 1
+    for removed in ("winhttp", "wininet", "wbemidl", "iwbem", "getaddrinfo"):
+        assert removed not in source.lower(), f"Unexpected dependency: {removed}"
+    assert "[[clang::no_destroy]] LhmWorker g_lhm;" in source
+    assert "catch (...)" in extract_cpp_function(source, "LhmWorkerProc")
+    assert "StopLhmWorker();" in extract_cpp_function(source, "CloseMetricSources")
+    assert "FetchLhmData(" not in extract_cpp_function(
+        source, "ReadLibreHardwareMonitor"
+    )
     assert "static_assert(offsetof(HwInfoHeader, pollTime) == 12);" in source
     assert "static_assert(offsetof(HwInfoReadingPrefix, value) == 284);" in source
 

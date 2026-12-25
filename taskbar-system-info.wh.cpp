@@ -11,7 +11,7 @@
 // @license         GPL-3.0
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -DWIN32_LEAN_AND_MEAN
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lpdh -ldxgi -lcomctl32 -lgdi32 -lgdiplus -liphlpapi -lws2_32 -DWIN32_LEAN_AND_MEAN
 // ==/WindhawkMod==
 
 // Taskbar XAML discovery and window-thread marshaling are based on techniques
@@ -820,7 +820,6 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <windows.h>
 #include <commctrl.h>
 #include <objidl.h>
-#include <wbemidl.h>
 #include <gdiplus.h>
 // Keep Winsock definitions before IP Helper; the Windhawk headers depend on it.
 #include <winsock2.h>
@@ -900,6 +899,14 @@ constexpr wchar_t kDefaultCriticalColor[] = L"#FFFF6B6B";
 constexpr wchar_t kLightGraphColor[] = L"#FF005FB8";
 constexpr wchar_t kLightWarningColor[] = L"#FF8A4B00";
 constexpr wchar_t kLightCriticalColor[] = L"#FFC42B1C";
+// The size of an answer grows with the number of sensors; a large workstation
+// stays well below one megabyte.
+constexpr size_t kLhmMaximumResponseBytes = 4 * 1024 * 1024;
+constexpr size_t kLhmMaximumHeadBytes = 16 * 1024;
+constexpr size_t kLhmMaximumNodes = 32768;
+constexpr unsigned kLhmMaximumJsonDepth = 64;
+constexpr int kDefaultLhmPort = 8085;
+constexpr auto kLhmRequestTimeout = std::chrono::seconds(3);
 constexpr uint32_t kHwInfoSignature = 0x53695748;  // "HWiS"
 constexpr uint32_t kHwInfoTemperatureType = 1;
 
@@ -953,6 +960,7 @@ struct ModSettings {
     int width = 410;
     int leftOffset = 10;
     int monitor = 1;
+    int lhmPort = kDefaultLhmPort;
     bool adaptiveColors = true;
     bool reserveSpace = false;
     bool showNetwork = false;
@@ -1393,6 +1401,11 @@ int CpuTemperatureScore(const std::wstring& sensorName,
     }
     if (Contains(reading, L"temperature")) {
         return 400;
+    }
+    if (Contains(reading, L"tdie")) {
+        // Older Ryzen and Threadripper models list Tdie next to Tctl, which
+        // some of them raise by 10-27 °C. Prefer the real temperature.
+        return 150;
     }
 
     // Gadget labels follow the selected HWiNFO UI language. A temperature
@@ -2596,418 +2609,1122 @@ void ReadCoreTempSharedMemory(MetricsSnapshot& snapshot,
     }
 }
 
-SampleTime g_nextLhmWmiRetry{};
-SampleTime g_nextLhmHttpRetry{};
+// LibreHardwareMonitor publishes its sensor tree as JSON through a web server
+// that the user turns on. The client below runs on its own thread: it talks to
+// 127.0.0.1 only, sends one plain GET without credentials, never follows a
+// redirect, and gives up on the whole exchange after a fixed time. The metrics
+// thread only copies the last good reading.
 
-std::optional<std::string> ExtractJsonStringField(std::string_view objectSlice,
-                                                  std::string_view key) {
-    size_t pos = objectSlice.find(key);
-    if (pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    pos = objectSlice.find(':', pos + key.size());
-    if (pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    pos = objectSlice.find('"', pos + 1);
-    if (pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    size_t start = pos + 1;
-    std::string result;
-    for (size_t i = start; i < objectSlice.size(); ++i) {
-        if (objectSlice[i] == '\\' && i + 1 < objectSlice.size()) {
-            result.push_back(objectSlice[++i]);
-        } else if (objectSlice[i] == '"') {
-            return result;
-        } else {
-            result.push_back(objectSlice[i]);
-        }
-    }
-    return std::nullopt;
-}
+struct LhmNode {
+    std::wstring text;
+    std::wstring value;
+    std::wstring rawText;
+    std::optional<double> rawNumber;
+    std::wstring sensorId;
+    std::wstring hardwareId;
+    std::wstring type;
+    std::vector<LhmNode> children;
+};
 
-std::wstring Utf8ToWideString(std::string_view value) {
-    if (value.empty()) {
-        return {};
-    }
-    int wideLength = MultiByteToWideChar(CP_UTF8, 0, value.data(),
-                                         static_cast<int>(value.size()),
-                                         nullptr, 0);
-    if (wideLength <= 0) {
-        return {};
-    }
-    std::wstring result(static_cast<size_t>(wideLength), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, value.data(),
-                        static_cast<int>(value.size()), result.data(),
-                        wideLength);
+std::wstring Utf8ToWide(std::string_view value) {
+    int size = static_cast<int>(value.size());
+    int length = MultiByteToWideChar(CP_UTF8, 0, value.data(), size, nullptr, 0);
+    std::wstring result(static_cast<size_t>(std::max(length, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.data(), size, result.data(), length);
     return result;
 }
 
-std::optional<double> ParseLhmFormattedTemperature(std::string_view valueStr) {
-    std::string normalized(valueStr);
-    for (char& ch : normalized) {
-        if (ch == ',') {
-            ch = '.';
+// Strict JSON with limits on depth and node count. Only the fields of LhmNode
+// are kept; everything else is checked and skipped.
+class LhmJsonParser {
+  public:
+    explicit LhmJsonParser(std::string_view text) : text_(text) {}
+
+    std::optional<LhmNode> Parse() {
+        LhmNode root;
+        SkipSpace();
+        if (!ParseNode(root, 1)) {
+            return std::nullopt;
+        }
+        SkipSpace();
+        if (position_ != text_.size()) {
+            return std::nullopt;
+        }
+        return root;
+    }
+
+  private:
+    char Peek() const {
+        return position_ < text_.size() ? text_[position_] : '\0';
+    }
+    bool Take(char expected) {
+        if (position_ >= text_.size() || text_[position_] != expected) {
+            return false;
+        }
+        ++position_;
+        return true;
+    }
+    bool TakeWord(std::string_view word) {
+        if (!text_.substr(position_).starts_with(word)) {
+            return false;
+        }
+        position_ += word.size();
+        return true;
+    }
+    void SkipSpace() {
+        while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r' ||
+               Peek() == '\n') {
+            ++position_;
         }
     }
-    const char* begin = normalized.data();
-    const char* end = begin + normalized.size();
-    while (begin < end && (*begin == ' ' || *begin == '\t')) {
-        ++begin;
+
+    // Calls item() for each element between the brackets.
+    template <typename Item>
+    bool ParseSequence(char open, char close, unsigned depth, Item item) {
+        if (depth > kLhmMaximumJsonDepth || !Take(open)) {
+            return false;
+        }
+        SkipSpace();
+        if (Take(close)) {
+            return true;
+        }
+        for (;;) {
+            SkipSpace();
+            if (!item()) {
+                return false;
+            }
+            SkipSpace();
+            if (Take(close)) {
+                return true;
+            }
+            if (!Take(',')) {
+                return false;
+            }
+        }
     }
-    double parsed = 0.0;
-    auto [ptr, ec] = std::from_chars(begin, end, parsed);
-    if (ec != std::errc{} || !std::isfinite(parsed)) {
-        return std::nullopt;
+
+    template <typename Member>
+    bool ParseObject(unsigned depth, Member member) {
+        return ParseSequence('{', '}', depth, [&] {
+            std::string key;
+            if (!ParseString(&key)) {
+                return false;
+            }
+            SkipSpace();
+            if (!Take(':')) {
+                return false;
+            }
+            SkipSpace();
+            return member(key);
+        });
     }
-    bool fahrenheit = normalized.find('F') != std::string::npos ||
-                      normalized.find('f') != std::string::npos;
-    return NormalizeTemperature(parsed, fahrenheit ? L"F" : L"C");
+
+    bool ParseNode(LhmNode& node, unsigned depth) {
+        if (++nodes_ > kLhmMaximumNodes) {
+            return false;
+        }
+        return ParseObject(depth, [&](const std::string& key) {
+            if (key == "Children" && Peek() == '[') {
+                node.children.clear();
+                return ParseSequence('[', ']', depth + 1, [&] {
+                    return ParseNode(node.children.emplace_back(), depth + 2);
+                });
+            }
+            if (key == "RawValue" && Peek() != '"') {
+                return ParseValue(depth + 1, &node.rawNumber);
+            }
+            std::wstring* field = key == "Text"         ? &node.text
+                                  : key == "Value"      ? &node.value
+                                  : key == "RawValue"   ? &node.rawText
+                                  : key == "SensorId"   ? &node.sensorId
+                                  : key == "HardwareId" ? &node.hardwareId
+                                  : key == "Type"       ? &node.type
+                                                        : nullptr;
+            if (!field || Peek() != '"') {
+                return ParseValue(depth + 1);
+            }
+            std::string value;
+            if (!ParseString(&value)) {
+                return false;
+            }
+            *field = Utf8ToWide(value);
+            return true;
+        });
+    }
+
+    // Any value. A number is stored when the caller asks for it.
+    bool ParseValue(unsigned depth, std::optional<double>* number = nullptr) {
+        switch (Peek()) {
+            case '{':
+                return ParseObject(depth, [&](const std::string&) {
+                    return ParseValue(depth + 1);
+                });
+            case '[':
+                return ParseSequence('[', ']', depth,
+                                     [&] { return ParseValue(depth + 1); });
+            case '"':
+                return ParseString(nullptr);
+            case 't':
+                return TakeWord("true");
+            case 'f':
+                return TakeWord("false");
+            case 'n':
+                return TakeWord("null");
+            default:
+                return ParseNumber(number);
+        }
+    }
+
+    bool TakeDigits() {
+        size_t start = position_;
+        while (Peek() >= '0' && Peek() <= '9') {
+            ++position_;
+        }
+        return position_ > start;
+    }
+
+    bool ParseNumber(std::optional<double>* number) {
+        size_t start = position_;
+        Take('-');
+        if (!Take('0') && !TakeDigits()) {
+            return false;
+        }
+        if (Take('.') && !TakeDigits()) {
+            return false;
+        }
+        if (Take('e') || Take('E')) {
+            if (!Take('+')) {
+                Take('-');
+            }
+            if (!TakeDigits()) {
+                return false;
+            }
+        }
+        if (number) {
+            double value = 0;
+            auto result = std::from_chars(text_.data() + start,
+                                          text_.data() + position_, value);
+            if (result.ec == std::errc{}) {
+                *number = value;
+            }
+        }
+        return true;
+    }
+
+    std::optional<uint32_t> ParseHex4() {
+        if (text_.size() - position_ < 4) {
+            return std::nullopt;
+        }
+        uint32_t value = 0;
+        const char* start = text_.data() + position_;
+        auto result = std::from_chars(start, start + 4, value, 16);
+        if (result.ec != std::errc{} || result.ptr != start + 4) {
+            return std::nullopt;
+        }
+        position_ += 4;
+        return value;
+    }
+
+    // The digits after "\u". Half of a surrogate pair and U+0000 become the
+    // replacement character, so a name stays printable text.
+    bool ParseUnicodeEscape(std::string* output) {
+        auto code = ParseHex4();
+        if (!code) {
+            return false;
+        }
+        uint32_t value = *code;
+        if (value >= 0xD800 && value < 0xDC00 &&
+            text_.substr(position_).starts_with("\\u")) {
+            size_t second = position_;
+            position_ += 2;
+            auto low = ParseHex4();
+            if (!low) {
+                return false;
+            }
+            if (*low >= 0xDC00 && *low < 0xE000) {
+                value = 0x10000 + ((value - 0xD800) << 10) + (*low - 0xDC00);
+            } else {
+                position_ = second;
+            }
+        }
+        if (value == 0 || (value >= 0xD800 && value < 0xE000)) {
+            value = 0xFFFD;
+        }
+        if (!output) {
+            return true;
+        }
+        if (value < 0x80) {
+            output->push_back(static_cast<char>(value));
+            return true;
+        }
+        int following = value < 0x800 ? 1 : value < 0x10000 ? 2 : 3;
+        constexpr uint8_t kLeadingBits[] = {0, 0xC0, 0xE0, 0xF0};
+        output->push_back(static_cast<char>(kLeadingBits[following] |
+                                            (value >> (6 * following))));
+        while (following-- > 0) {
+            output->push_back(
+                static_cast<char>(0x80 | ((value >> (6 * following)) & 0x3F)));
+        }
+        return true;
+    }
+
+    bool ParseString(std::string* output) {
+        if (!Take('"')) {
+            return false;
+        }
+        while (position_ < text_.size()) {
+            char character = text_[position_++];
+            if (character == '"') {
+                return true;
+            }
+            if (static_cast<uint8_t>(character) < 0x20) {
+                return false;
+            }
+            if (character == '\\') {
+                constexpr std::string_view kEscapes = "\"\\/bfnrt";
+                constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
+                char escape = Peek();
+                ++position_;
+                if (escape == 'u') {
+                    if (!ParseUnicodeEscape(output)) {
+                        return false;
+                    }
+                    continue;
+                }
+                size_t index = kEscapes.find(escape);
+                if (index == std::string_view::npos) {
+                    return false;
+                }
+                character = kMeanings[index];
+            }
+            if (output) {
+                output->push_back(character);
+            }
+        }
+        return false;
+    }
+
+    std::string_view text_;
+    size_t position_ = 0;
+    size_t nodes_ = 0;
+};
+
+struct LhmTemperatureSensor {
+    std::wstring hardware;
+    std::wstring hardwareId;
+    std::wstring label;
+    std::wstring id;
+    std::optional<double> celsius;
+};
+
+std::optional<double> LhmTemperature(const LhmNode& sensor) {
+    // Raw values are Celsius regardless of the unit shown in the program:
+    // numbers in new versions, formatted text before that. The oldest versions
+    // have only the shown text, with the unit and the decimal separator of the
+    // user's choice.
+    std::optional<double> value;
+    if (sensor.rawNumber) {
+        value = NormalizeTemperature(*sensor.rawNumber, L"C");
+    } else {
+        value = NormalizeRegistryTemperature(sensor.rawText, sensor.rawText);
+        if (!value) {
+            value = NormalizeRegistryTemperature(sensor.value, sensor.value);
+        }
+    }
+    // Zero is what LibreHardwareMonitor shows for a sensor it could not read.
+    return value && *value > 0.0 ? value : std::nullopt;
 }
 
-void ReadLibreHardwareMonitorHttp(
-    MetricsSnapshot& snapshot,
-    const ModSettings& settings,
-    const std::optional<std::wstring>& gpuAdapterName) {
-    if ((snapshot.cpuTemp && snapshot.gpuTemp) || !g_metricsWorker) {
-        return;
+void CollectLhmTemperatures(const LhmNode& node,
+                            const LhmNode* parent,
+                            const LhmNode* grandparent,
+                            const LhmNode* hardware,
+                            std::vector<LhmTemperatureSensor>& result) {
+    if (!node.hardwareId.empty()) {
+        hardware = &node;
     }
-    SampleTime now = SampleTime::clock::now();
-    if (now < g_nextLhmHttpRetry) {
-        return;
+    if (node.type == L"Temperature" && !node.sensorId.empty()) {
+        // "/amdcpu/0/temperature/2" belongs to the hardware "/amdcpu/0". Versions
+        // before 0.9.5 don't mark the hardware node itself: it holds the group
+        // of temperatures, so it is two levels above the sensor.
+        size_t end = node.sensorId.rfind(L'/');
+        if (end != std::wstring::npos && end > 0) {
+            end = node.sensorId.rfind(L'/', end - 1);
+        }
+        const LhmNode* owner = hardware ? hardware
+                               : grandparent ? grandparent
+                                             : parent;
+        result.push_back({owner ? owner->text : std::wstring(),
+                          node.sensorId.substr(0, end), node.text,
+                          node.sensorId, LhmTemperature(node)});
+    }
+    for (const LhmNode& child : node.children) {
+        CollectLhmTemperatures(child, &node, parent, hardware, result);
+    }
+}
+
+std::optional<std::vector<LhmTemperatureSensor>> ParseLhmTemperatures(
+    std::string_view json) {
+    auto root = LhmJsonParser(json).Parse();
+    if (!root) {
+        return std::nullopt;
+    }
+    std::vector<LhmTemperatureSensor> result;
+    CollectLhmTemperatures(*root, nullptr, nullptr, nullptr, result);
+    return result;
+}
+
+struct LhmRequest {
+    int port = kDefaultLhmPort;
+    std::wstring cpuFilter;
+    std::wstring gpuFilter;
+    std::optional<std::wstring> gpuAdapter;
+    bool operator==(const LhmRequest&) const = default;
+};
+
+struct LhmSelection {
+    std::optional<double> cpu;
+    std::optional<double> gpu;
+    bool gpuAmbiguous = false;
+};
+
+bool MatchesLhmFilter(const LhmTemperatureSensor& sensor,
+                      const std::wstring& filter) {
+    // The identifier is the only difference between two identical cards.
+    return Contains(ToLower(sensor.hardware + L" " + sensor.label + L" " +
+                            sensor.id),
+                    ToLower(filter));
+}
+
+int LhmCpuScore(const LhmTemperatureSensor& sensor) {
+    // Names can be edited in the program and a motherboard chip may well call a
+    // reading "CPU", so the identifier decides what is a processor.
+    if (!sensor.id.starts_with(L"/amdcpu/") &&
+        !sensor.id.starts_with(L"/intelcpu/") &&
+        !sensor.id.starts_with(L"/genericcpu/")) {
+        return -1;
+    }
+    if (Contains(ToLower(sensor.label), L"limit")) {
+        return -1;
+    }
+    return CpuTemperatureScore(L"CPU", sensor.label, L"");
+}
+
+int LhmGpuIdentityScore(const LhmTemperatureSensor& sensor,
+                        const std::wstring& adapterName) {
+    // "RTX 4070" is also a part of "RTX 4070 Ti", so an equal name goes first.
+    if (!adapterName.empty() &&
+        NormalizeAdapterIdentity(sensor.hardware) ==
+            NormalizeAdapterIdentity(adapterName)) {
+        return 10000;
+    }
+    return GpuAdapterIdentityScore(sensor.hardware, adapterName);
+}
+
+int LhmGpuScore(const LhmTemperatureSensor& sensor) {
+    std::wstring label = ToLower(sensor.label);
+    for (PCWSTR part : {L" vr ", L"liquid", L"plx", L"power supply", L"board"}) {
+        if (Contains(label, part)) {
+            return -1;
+        }
+    }
+    return GpuTemperatureScore(L"GPU", sensor.label, L"", std::wstring());
+}
+
+LhmSelection SelectLhmTemperatures(
+    const std::vector<LhmTemperatureSensor>& sensors,
+    const LhmRequest& request) {
+    LhmSelection result;
+    int bestCpuScore = -1;
+    for (const auto& sensor : sensors) {
+        if (!sensor.celsius) {
+            continue;
+        }
+        if (!request.cpuFilter.empty()) {
+            if (!result.cpu && MatchesLhmFilter(sensor, request.cpuFilter)) {
+                result.cpu = sensor.celsius;
+            }
+            continue;
+        }
+        // Equally good sensors are cores or processors: show the hottest one.
+        int score = LhmCpuScore(sensor);
+        if (score > bestCpuScore ||
+            (score >= 0 && score == bestCpuScore &&
+             *sensor.celsius > *result.cpu)) {
+            bestCpuScore = score;
+            result.cpu = sensor.celsius;
+        }
     }
 
-    using HINTERNET = void*;
-    using INTERNET_PORT = uint16_t;
-    using WinHttpOpen_t =
-        HINTERNET(WINAPI*)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
-    using WinHttpSetTimeouts_t =
-        BOOL(WINAPI*)(HINTERNET, int, int, int, int);
-    using WinHttpConnect_t =
-        HINTERNET(WINAPI*)(HINTERNET, LPCWSTR, INTERNET_PORT, DWORD);
-    using WinHttpOpenRequest_t = HINTERNET(WINAPI*)(
-        HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR*, DWORD);
-    using WinHttpSendRequest_t = BOOL(WINAPI*)(
-        HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
-    using WinHttpReceiveResponse_t = BOOL(WINAPI*)(HINTERNET, LPVOID);
-    using WinHttpReadData_t =
-        BOOL(WINAPI*)(HINTERNET, LPVOID, DWORD, LPDWORD);
-    using WinHttpCloseHandle_t = BOOL(WINAPI*)(HINTERNET);
-
-    static HMODULE winHttpMod = LoadLibraryExW(
-        L"winhttp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!winHttpMod) {
-        g_nextLhmHttpRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
-    }
-    static auto pWinHttpOpen = reinterpret_cast<WinHttpOpen_t>(
-        GetProcAddress(winHttpMod, "WinHttpOpen"));
-    static auto pWinHttpSetTimeouts = reinterpret_cast<WinHttpSetTimeouts_t>(
-        GetProcAddress(winHttpMod, "WinHttpSetTimeouts"));
-    static auto pWinHttpConnect = reinterpret_cast<WinHttpConnect_t>(
-        GetProcAddress(winHttpMod, "WinHttpConnect"));
-    static auto pWinHttpOpenRequest = reinterpret_cast<WinHttpOpenRequest_t>(
-        GetProcAddress(winHttpMod, "WinHttpOpenRequest"));
-    static auto pWinHttpSendRequest = reinterpret_cast<WinHttpSendRequest_t>(
-        GetProcAddress(winHttpMod, "WinHttpSendRequest"));
-    static auto pWinHttpReceiveResponse =
-        reinterpret_cast<WinHttpReceiveResponse_t>(
-            GetProcAddress(winHttpMod, "WinHttpReceiveResponse"));
-    static auto pWinHttpReadData = reinterpret_cast<WinHttpReadData_t>(
-        GetProcAddress(winHttpMod, "WinHttpReadData"));
-    static auto pWinHttpCloseHandle = reinterpret_cast<WinHttpCloseHandle_t>(
-        GetProcAddress(winHttpMod, "WinHttpCloseHandle"));
-
-    if (!pWinHttpOpen || !pWinHttpSetTimeouts || !pWinHttpConnect ||
-        !pWinHttpOpenRequest || !pWinHttpSendRequest ||
-        !pWinHttpReceiveResponse || !pWinHttpReadData ||
-        !pWinHttpCloseHandle) {
-        g_nextLhmHttpRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
-    }
-
-    HINTERNET session = pWinHttpOpen(L"TaskbarSystemInfo/1.0", 1, nullptr,
-                                     nullptr, 0);
-    if (!session) {
-        g_nextLhmHttpRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
-    }
-    pWinHttpSetTimeouts(session, 200, 200, 400, 400);
-
-    HINTERNET connect = pWinHttpConnect(session, L"127.0.0.1", 8085, 0);
-    HINTERNET request =
-        connect ? pWinHttpOpenRequest(connect, L"GET", L"/data.json", nullptr,
-                                      nullptr, nullptr, 0)
-                : nullptr;
-
-    std::string body;
-    if (request &&
-        pWinHttpSendRequest(request, nullptr, 0, nullptr, 0, 0, 0) &&
-        pWinHttpReceiveResponse(request, nullptr)) {
-        char chunk[4096];
-        DWORD bytesRead = 0;
-        while (pWinHttpReadData(request, chunk, sizeof(chunk), &bytesRead) &&
-               bytesRead > 0) {
-            body.append(chunk, bytesRead);
-            if (body.size() > 2 * 1024 * 1024) {
+    if (!request.gpuFilter.empty()) {
+        for (const auto& sensor : sensors) {
+            if (sensor.celsius && MatchesLhmFilter(sensor, request.gpuFilter)) {
+                result.gpu = sensor.celsius;
                 break;
             }
         }
+        return result;
+    }
+    if (!request.gpuAdapter) {
+        return result;
     }
 
-    if (request) pWinHttpCloseHandle(request);
-    if (connect) pWinHttpCloseHandle(connect);
-    pWinHttpCloseHandle(session);
-
-    if (body.empty()) {
-        g_nextLhmHttpRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
+    // Choose the card first, whether or not it has a reading right now. If
+    // several cards fit equally well, a temperature could belong to any of them.
+    int bestIdentity = -1;
+    std::wstring_view card;
+    for (const auto& sensor : sensors) {
+        if (!sensor.id.starts_with(L"/gpu-")) {
+            continue;
+        }
+        int identity = LhmGpuIdentityScore(sensor, *request.gpuAdapter);
+        if (identity > bestIdentity) {
+            bestIdentity = identity;
+            card = sensor.hardwareId;
+            result.gpuAmbiguous = false;
+        } else if (identity >= 0 && identity == bestIdentity &&
+                   card != sensor.hardwareId) {
+            result.gpuAmbiguous = true;
+        }
     }
-
-    int bestCpuScore = -1;
-    std::optional<double> bestCpuTemp;
+    if (result.gpuAmbiguous) {
+        return result;
+    }
     int bestGpuScore = -1;
-    std::optional<double> bestGpuTemp;
+    for (const auto& sensor : sensors) {
+        if (!sensor.celsius || card.empty() || sensor.hardwareId != card) {
+            continue;
+        }
+        int score = LhmGpuScore(sensor);
+        if (score > bestGpuScore) {
+            bestGpuScore = score;
+            result.gpu = sensor.celsius;
+        }
+    }
+    return result;
+}
 
-    std::string_view view(body);
-    size_t searchPos = 0;
-    while (true) {
-        size_t typePos = view.find("\"Temperature\"", searchPos);
-        if (typePos == std::string_view::npos) {
+// The answer to one HTTP/1.1 request, fed in pieces of any size.
+class LhmHttpDecoder {
+  public:
+    // False when the answer is malformed or exceeds a limit.
+    bool Feed(std::string_view bytes) {
+        received_ += bytes.size();
+        if (received_ > kLhmMaximumResponseBytes) {
+            return false;
+        }
+        pending_.append(bytes);
+        for (;;) {
+            switch (state_) {
+                case State::Head: {
+                    size_t end = pending_.find("\r\n\r\n");
+                    if (end == std::string::npos) {
+                        return pending_.size() <= kLhmMaximumHeadBytes;
+                    }
+                    if (!ParseHead(std::string_view(pending_).substr(0, end))) {
+                        return false;
+                    }
+                    pending_.erase(0, end + 4);
+                    break;
+                }
+                case State::Body:
+                case State::Chunk: {
+                    size_t size = std::min(remaining_, pending_.size());
+                    body_.append(pending_, 0, size);
+                    pending_.erase(0, size);
+                    remaining_ -= size;
+                    if (remaining_) {
+                        return true;
+                    }
+                    state_ = state_ == State::Body ? State::Complete
+                                                   : State::ChunkEnd;
+                    break;
+                }
+                case State::BodyUntilClose:
+                    body_ += pending_;
+                    pending_.clear();
+                    return true;
+                case State::ChunkEnd:
+                    if (pending_.size() < 2) {
+                        return true;
+                    }
+                    if (!pending_.starts_with("\r\n")) {
+                        return false;
+                    }
+                    pending_.erase(0, 2);
+                    state_ = State::ChunkSize;
+                    break;
+                case State::ChunkSize:
+                case State::Trailer: {
+                    size_t end = pending_.find("\r\n");
+                    if (end == std::string::npos) {
+                        return pending_.size() <= kLhmMaximumHeadBytes;
+                    }
+                    if (state_ == State::Trailer) {
+                        state_ = end ? State::Trailer : State::Complete;
+                    } else if (!ParseChunkSize(
+                                   std::string_view(pending_).substr(0, end))) {
+                        return false;
+                    }
+                    pending_.erase(0, end + 2);
+                    break;
+                }
+                case State::Complete:
+                    return true;
+            }
+        }
+    }
+
+    // The server closed the connection. False when something is missing.
+    bool Close() {
+        if (state_ == State::BodyUntilClose) {
+            state_ = State::Complete;
+        }
+        return Complete();
+    }
+
+    bool Complete() const { return state_ == State::Complete; }
+    int Status() const { return status_; }
+    std::string& Body() { return body_; }
+
+  private:
+    enum class State {
+        Head,
+        Body,
+        BodyUntilClose,
+        ChunkSize,
+        Chunk,
+        ChunkEnd,
+        Trailer,
+        Complete,
+    };
+
+    static std::optional<size_t> ParseSize(std::string_view text, int base) {
+        size_t value = 0;
+        auto result = std::from_chars(text.data(), text.data() + text.size(),
+                                      value, base);
+        if (result.ec != std::errc{} ||
+            result.ptr != text.data() + text.size() ||
+            value > kLhmMaximumResponseBytes) {
+            return std::nullopt;
+        }
+        return value;
+    }
+
+    static std::string_view Trim(std::string_view text) {
+        size_t start = text.find_first_not_of(" \t");
+        if (start == std::string_view::npos) {
+            return {};
+        }
+        return text.substr(start, text.find_last_not_of(" \t") - start + 1);
+    }
+
+    static std::string LowerAscii(std::string_view text) {
+        std::string result(text);
+        for (char& character : result) {
+            if (character >= 'A' && character <= 'Z') {
+                character += 'a' - 'A';
+            }
+        }
+        return result;
+    }
+
+    bool ParseChunkSize(std::string_view line) {
+        auto size = ParseSize(Trim(line.substr(0, line.find(';'))), 16);
+        if (!size) {
+            return false;
+        }
+        remaining_ = *size;
+        state_ = remaining_ ? State::Chunk : State::Trailer;
+        return true;
+    }
+
+    bool ParseHead(std::string_view head) {
+        size_t lineEnd = head.find("\r\n");
+        std::string_view line = head.substr(0, lineEnd);
+        if (!line.starts_with("HTTP/1.") || line.size() < 12 ||
+            line[8] != ' ' || (line.size() > 12 && line[12] != ' ')) {
+            return false;
+        }
+        auto status = ParseSize(line.substr(9, 3), 10);
+        if (!status) {
+            return false;
+        }
+        status_ = static_cast<int>(*status);
+        if (status_ != 200) {
+            // Nothing in the body of another status is of any use here.
+            state_ = State::Complete;
+            return true;
+        }
+
+        bool chunked = false;
+        std::optional<size_t> length;
+        while (lineEnd != std::string_view::npos) {
+            head.remove_prefix(lineEnd + 2);
+            lineEnd = head.find("\r\n");
+            line = head.substr(0, lineEnd);
+            size_t colon = line.find(':');
+            if (colon == std::string_view::npos) {
+                return false;
+            }
+            std::string name = LowerAscii(line.substr(0, colon));
+            std::string value = LowerAscii(Trim(line.substr(colon + 1)));
+            if (name == "content-length") {
+                auto size = ParseSize(value, 10);
+                if (!size || (length && length != size)) {
+                    return false;
+                }
+                length = size;
+            } else if (name == "transfer-encoding") {
+                if (value != "chunked") {
+                    return false;
+                }
+                chunked = true;
+            } else if (name == "content-encoding" && value != "identity") {
+                return false;
+            }
+        }
+        remaining_ = length.value_or(0);
+        state_ = chunked  ? State::ChunkSize
+                 : length ? State::Body
+                          : State::BodyUntilClose;
+        return true;
+    }
+
+    State state_ = State::Head;
+    int status_ = 0;
+    size_t received_ = 0;
+    size_t remaining_ = 0;
+    std::string pending_;
+    std::string body_;
+};
+
+enum class LhmStatus {
+    Connected,
+    Cancelled,
+    WorkerFailed,
+    Unreachable,
+    TimedOut,
+    AuthenticationRequired,
+    UnexpectedStatus,
+    InvalidResponse,
+};
+
+struct LhmResponse {
+    LhmStatus status = LhmStatus::Unreachable;
+    int httpStatus = 0;
+    std::string body{};
+};
+
+// Runs one request. Every wait also watches cancelEvent and the same deadline,
+// so neither a silent nor a slowly dripping server can hold the thread.
+LhmResponse FetchLhmData(int port,
+                         std::chrono::milliseconds timeout,
+                         HANDLE cancelEvent) {
+    const SampleTime deadline = SampleTime::clock::now() + timeout;
+    struct Connection {
+        WSAEVENT event = WSACreateEvent();
+        SOCKET socket =
+            WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+        ~Connection() {
+            if (socket != INVALID_SOCKET) {
+                closesocket(socket);
+            }
+            if (event != WSA_INVALID_EVENT) {
+                WSACloseEvent(event);
+            }
+        }
+    } connection;
+    // Selecting events also makes the socket non-blocking.
+    if (connection.event == WSA_INVALID_EVENT ||
+        connection.socket == INVALID_SOCKET ||
+        WSAEventSelect(connection.socket, connection.event,
+                       FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+        return {LhmStatus::Unreachable};
+    }
+
+    WSANETWORKEVENTS events{};
+    // Connected stands for "something happened on the socket".
+    auto wait = [&] {
+        auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - SampleTime::clock::now());
+        HANDLE handles[] = {cancelEvent, connection.event};
+        DWORD result = WaitForMultipleObjects(
+            2, handles, FALSE,
+            static_cast<DWORD>(std::max<int64_t>(remaining.count(), 0)));
+        if (result == WAIT_OBJECT_0) {
+            return LhmStatus::Cancelled;
+        }
+        if (result == WAIT_TIMEOUT) {
+            return LhmStatus::TimedOut;
+        }
+        return result == WAIT_OBJECT_0 + 1 &&
+                       WSAEnumNetworkEvents(connection.socket, connection.event,
+                                            &events) == 0
+                   ? LhmStatus::Connected
+                   : LhmStatus::Unreachable;
+    };
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(connection.socket, reinterpret_cast<const sockaddr*>(&address),
+                sizeof(address)) != 0 &&
+        WSAGetLastError() != WSAEWOULDBLOCK) {
+        return {LhmStatus::Unreachable};
+    }
+    do {
+        LhmStatus status = wait();
+        if (status == LhmStatus::Cancelled) {
+            return {status};
+        }
+        if (status != LhmStatus::Connected) {
+            return {LhmStatus::Unreachable};
+        }
+    } while (!(events.lNetworkEvents & FD_CONNECT));
+    if (events.iErrorCode[FD_CONNECT_BIT] != 0) {
+        return {LhmStatus::Unreachable};
+    }
+
+    std::string request = "GET /data.json HTTP/1.1\r\nHost: 127.0.0.1:" +
+                          std::to_string(port) +
+                          "\r\nAccept: application/json\r\n"
+                          "Connection: close\r\n\r\n";
+    for (size_t sent = 0; sent < request.size();) {
+        int count = send(connection.socket, request.data() + sent,
+                         static_cast<int>(request.size() - sent), 0);
+        if (count > 0) {
+            sent += static_cast<size_t>(count);
+        } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            return {LhmStatus::InvalidResponse};
+        } else if (LhmStatus status = wait(); status != LhmStatus::Connected) {
+            return {status};
+        }
+    }
+
+    LhmHttpDecoder decoder;
+    std::array<char, 16 * 1024> buffer;
+    while (!decoder.Complete()) {
+        int count = recv(connection.socket, buffer.data(),
+                         static_cast<int>(buffer.size()), 0);
+        if (count > 0) {
+            if (!decoder.Feed({buffer.data(), static_cast<size_t>(count)})) {
+                return {LhmStatus::InvalidResponse};
+            }
+            // A server that always has more must not outrun the limits.
+            if (WaitForSingleObject(cancelEvent, 0) == WAIT_OBJECT_0) {
+                return {LhmStatus::Cancelled};
+            }
+            if (SampleTime::clock::now() >= deadline) {
+                return {LhmStatus::TimedOut};
+            }
+        } else if (count == 0) {
+            if (!decoder.Close()) {
+                return {LhmStatus::InvalidResponse};
+            }
+        } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            return {LhmStatus::InvalidResponse};
+        } else if (LhmStatus status = wait(); status != LhmStatus::Connected) {
+            return {status};
+        }
+    }
+    int httpStatus = decoder.Status();
+    return {httpStatus == 200   ? LhmStatus::Connected
+            : httpStatus == 401 ? LhmStatus::AuthenticationRequired
+                                : LhmStatus::UnexpectedStatus,
+            httpStatus, std::move(decoder.Body())};
+}
+
+struct LhmReading {
+    std::optional<double> cpu;
+    std::optional<double> gpu;
+    SampleTime capturedAt{};
+};
+
+struct LhmLogState {
+    LhmStatus status = LhmStatus::Connected;
+    int httpStatus = 0;
+    bool cpuMissing = false;
+    bool gpuAmbiguous = false;
+    bool operator==(const LhmLogState&) const = default;
+};
+
+// The thread exists only while LibreHardwareMonitor is needed. The metrics
+// thread starts it and removes it; the mutex covers the remaining fields and is
+// never held during a wait. No destructor may run at process exit.
+struct LhmWorker {
+    std::optional<std::thread> thread;
+    HANDLE wakeEvent = nullptr;
+    std::mutex mutex;
+    bool stop = false;
+    LhmRequest request;
+    uint64_t revision = 0;
+    std::chrono::seconds interval{1};
+    SampleTime lastDemand{};
+    std::optional<LhmReading> reading;
+    std::optional<LhmLogState> logged;
+};
+[[clang::no_destroy]] LhmWorker g_lhm;
+
+// How long a reading is shown, and how long the thread outlives its last use.
+std::chrono::seconds LhmReadingLifetime(std::chrono::seconds interval) {
+    return std::max(std::chrono::seconds(5), interval * 3);
+}
+
+std::chrono::seconds LhmRetryDelay(unsigned failures) {
+    return std::min(std::chrono::seconds(1u << std::min(failures, 5u)),
+                    std::chrono::seconds(30));
+}
+
+// One line for each change of state.
+void LogLhmState(const LhmLogState& state, int port) {
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        if (g_lhm.logged == state) {
+            return;
+        }
+        g_lhm.logged = state;
+    }
+    switch (state.status) {
+        case LhmStatus::Connected:
+            Wh_Log(L"LibreHardwareMonitor answers on port %d%s%s", port,
+                   state.cpuMissing
+                       ? L"; no CPU temperature, check the sensor filter or "
+                         L"run it as administrator"
+                       : L"",
+                   state.gpuAmbiguous
+                       ? L"; several graphics cards match, set the GPU "
+                         L"temperature sensor filter to one of them, for "
+                         L"example gpu-nvidia/0"
+                       : L"");
             break;
-        }
-        searchPos = typePos + 13;
-
-        size_t objStart = view.rfind('{', typePos);
-        size_t objEnd = view.find('}', typePos);
-        if (objStart == std::string_view::npos ||
-            objEnd == std::string_view::npos || objEnd <= objStart ||
-            objEnd - objStart > 1024) {
-            continue;
-        }
-
-        std::string_view slice = view.substr(objStart, objEnd - objStart + 1);
-        auto typeVal = ExtractJsonStringField(slice, "\"Type\"");
-        if (!typeVal || *typeVal != "Temperature") {
-            continue;
-        }
-        auto textVal = ExtractJsonStringField(slice, "\"Text\"");
-        auto sensorIdVal = ExtractJsonStringField(slice, "\"SensorId\"");
-        auto valueVal = ExtractJsonStringField(slice, "\"Value\"");
-        if (!textVal || !sensorIdVal || !valueVal) {
-            continue;
-        }
-
-        auto tempCelsius = ParseLhmFormattedTemperature(*valueVal);
-        if (!tempCelsius || *tempCelsius <= 0.0) {
-            continue;
-        }
-
-        std::wstring sensorIdWide = Utf8ToWideString(*sensorIdVal);
-        std::wstring textWide = Utf8ToWideString(*textVal);
-        if (!snapshot.cpuTemp) {
-            int cpuScore = CpuTemperatureScore(sensorIdWide, textWide,
-                                               settings.cpuTempSensor);
-            if (cpuScore > bestCpuScore ||
-                (cpuScore == bestCpuScore && cpuScore >= 0 && bestCpuTemp &&
-                 *tempCelsius > *bestCpuTemp)) {
-                bestCpuScore = cpuScore;
-                bestCpuTemp = *tempCelsius;
-            }
-        }
-        if (!snapshot.gpuTemp) {
-            int gpuScore = GpuTemperatureScore(sensorIdWide, textWide,
-                                               settings.gpuTempSensor,
-                                               gpuAdapterName);
-            if (gpuScore > bestGpuScore) {
-                bestGpuScore = gpuScore;
-                bestGpuTemp = *tempCelsius;
-            }
-        }
-    }
-
-    if (!snapshot.cpuTemp && bestCpuTemp) {
-        snapshot.cpuTemp = *bestCpuTemp;
-        snapshot.cpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
-    }
-    if (!snapshot.gpuTemp && bestGpuTemp) {
-        snapshot.gpuTemp = *bestGpuTemp;
-        snapshot.gpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
-    }
-
-    if (!bestCpuTemp && !bestGpuTemp) {
-        g_nextLhmHttpRetry = now + kHwInfoUnavailableRetryInterval;
-    } else {
-        g_nextLhmHttpRetry = {};
+        case LhmStatus::WorkerFailed:
+            Wh_Log(L"LibreHardwareMonitor thread could not be started");
+            break;
+        case LhmStatus::Unreachable:
+            Wh_Log(L"LibreHardwareMonitor: nothing answers on 127.0.0.1:%d; "
+                   L"its web server may be off or use another port",
+                   port);
+            break;
+        case LhmStatus::TimedOut:
+            Wh_Log(L"LibreHardwareMonitor: no complete answer on port %d in "
+                   L"time",
+                   port);
+            break;
+        case LhmStatus::AuthenticationRequired:
+            Wh_Log(L"LibreHardwareMonitor: the web server on port %d has "
+                   L"authentication turned on, which this mod does not support",
+                   port);
+            break;
+        case LhmStatus::UnexpectedStatus:
+            Wh_Log(L"LibreHardwareMonitor: HTTP status %d on port %d",
+                   state.httpStatus, port);
+            break;
+        case LhmStatus::InvalidResponse:
+            Wh_Log(L"LibreHardwareMonitor: the answer on port %d is not its "
+                   L"sensor data",
+                   port);
+            break;
+        case LhmStatus::Cancelled:
+            break;
     }
 }
 
-void ReadLibreHardwareMonitorWmi(
+void RunLhmWorker() {
+    struct Winsock {
+        WSADATA data{};
+        bool ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        ~Winsock() {
+            if (ready) {
+                WSACleanup();
+            }
+        }
+    } winsock;
+
+    std::optional<uint64_t> revision;
+    unsigned failures = 0;
+    SampleTime nextRequest{};
+    for (;;) {
+        LhmRequest request;
+        std::chrono::seconds interval;
+        SampleTime idleAt;
+        auto now = SampleTime::clock::now();
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            idleAt = g_lhm.lastDemand + LhmReadingLifetime(g_lhm.interval);
+            if (g_lhm.stop || now >= idleAt) {
+                return;
+            }
+            if (revision != g_lhm.revision) {
+                revision = g_lhm.revision;
+                failures = 0;
+                nextRequest = {};
+            }
+            request = g_lhm.request;
+            interval = g_lhm.interval;
+        }
+        if (now < nextRequest) {
+            auto pause = std::chrono::ceil<std::chrono::milliseconds>(
+                std::min(nextRequest, idleAt) - now);
+            WaitForSingleObject(g_lhm.wakeEvent,
+                                static_cast<DWORD>(pause.count()));
+            continue;
+        }
+
+        LhmResponse response;
+        if (winsock.ready) {
+            response = FetchLhmData(request.port, kLhmRequestTimeout,
+                                    g_lhm.wakeEvent);
+        }
+        if (response.status == LhmStatus::Cancelled) {
+            continue;
+        }
+        LhmSelection selection;
+        if (response.status == LhmStatus::Connected) {
+            if (auto sensors = ParseLhmTemperatures(response.body)) {
+                selection = SelectLhmTemperatures(*sensors, request);
+            } else {
+                response.status = LhmStatus::InvalidResponse;
+            }
+        }
+        bool useful = selection.cpu || selection.gpu;
+        {
+            std::lock_guard lock(g_lhm.mutex);
+            if (g_lhm.stop || revision != g_lhm.revision) {
+                continue;
+            }
+            if (useful) {
+                g_lhm.reading = {selection.cpu, selection.gpu,
+                                 SampleTime::clock::now()};
+            }
+        }
+        bool connected = response.status == LhmStatus::Connected;
+        LogLhmState({response.status, response.httpStatus,
+                     connected && !selection.cpu, selection.gpuAmbiguous},
+                    request.port);
+        failures = useful ? 0 : failures + 1;
+        nextRequest = now + (useful ? interval : LhmRetryDelay(failures));
+    }
+}
+
+void LhmWorkerProc() {
+    try {
+        RunLhmWorker();
+    } catch (...) {
+        // The next sample starts a new thread if it is still needed.
+        Wh_Log(L"LibreHardwareMonitor thread stopped on an error");
+    }
+}
+
+// Metrics thread only, like StopLhmWorker. False when no thread can run now.
+bool EnsureLhmWorker() {
+    if (g_lhm.thread) {
+        // The thread leaves when it is not needed. Joining it then takes no
+        // time; until it has finished, the next sample tries again.
+        HANDLE handle = g_lhm.thread->native_handle();
+        if (WaitForSingleObject(handle, 0) != WAIT_OBJECT_0) {
+            return true;
+        }
+        g_lhm.thread->join();
+        g_lhm.thread.reset();
+    }
+    if (!g_lhm.wakeEvent) {
+        g_lhm.wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!g_lhm.wakeEvent) {
+            return false;
+        }
+    }
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        g_lhm.stop = false;
+    }
+    try {
+        g_lhm.thread.emplace(LhmWorkerProc);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+// Asks the thread to leave without waiting for it. The next demand starts a new
+// one without the pause after earlier failures; the last reading stays.
+void RetireLhmWorker() {
+    std::lock_guard lock(g_lhm.mutex);
+    g_lhm.stop = true;
+    g_lhm.logged.reset();
+    if (g_lhm.wakeEvent) {
+        SetEvent(g_lhm.wakeEvent);
+    }
+}
+
+void StopLhmWorker() {
+    RetireLhmWorker();
+    if (g_lhm.thread) {
+        g_lhm.thread->join();
+        g_lhm.thread.reset();
+    }
+    if (g_lhm.wakeEvent) {
+        CloseHandle(g_lhm.wakeEvent);
+        g_lhm.wakeEvent = nullptr;
+    }
+    std::lock_guard lock(g_lhm.mutex);
+    g_lhm.request = {};
+    g_lhm.reading.reset();
+    g_lhm.lastDemand = {};
+}
+
+void ReadLibreHardwareMonitor(
     MetricsSnapshot& snapshot,
     const ModSettings& settings,
     const std::optional<std::wstring>& gpuAdapterName) {
-    ReadLibreHardwareMonitorHttp(snapshot, settings, gpuAdapterName);
-    if (snapshot.cpuTemp && snapshot.gpuTemp) {
-        return;
-    }
-    if (!g_metricsWorker) {
-        return;
-    }
-    SampleTime now = SampleTime::clock::now();
-    if (now < g_nextLhmWmiRetry) {
-        return;
-    }
-
-    HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool shouldUninit = SUCCEEDED(coHr);
-    struct CoGuard {
-        bool active;
-        ~CoGuard() {
-            if (active) {
-                CoUninitialize();
+    LhmRequest request{settings.lhmPort, settings.cpuTempSensor,
+                       settings.gpuTempSensor, gpuAdapterName};
+    auto now = SampleTime::clock::now();
+    std::chrono::seconds interval(settings.updateInterval);
+    std::optional<LhmReading> reading;
+    {
+        std::lock_guard lock(g_lhm.mutex);
+        g_lhm.lastDemand = now;
+        g_lhm.interval = interval;
+        if (g_lhm.request != request) {
+            // Keep the half of the reading that the change does not concern.
+            if (g_lhm.reading &&
+                (g_lhm.request.port != request.port ||
+                 g_lhm.request.cpuFilter != request.cpuFilter)) {
+                g_lhm.reading->cpu.reset();
+            }
+            if (g_lhm.reading &&
+                (g_lhm.request.port != request.port ||
+                 g_lhm.request.gpuFilter != request.gpuFilter ||
+                 g_lhm.request.gpuAdapter != request.gpuAdapter)) {
+                g_lhm.reading->gpu.reset();
+            }
+            g_lhm.request = std::move(request);
+            ++g_lhm.revision;
+            if (g_lhm.wakeEvent) {
+                SetEvent(g_lhm.wakeEvent);
             }
         }
-    } coGuard{shouldUninit};
-
-    static constexpr GUID kClsidWbemLocator = {
-        0x4590f811, 0x1d3a, 0x11d0,
-        {0x89, 0x1f, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24}};
-    static constexpr GUID kIidIWbemLocator = {
-        0xdc12a687, 0x737f, 0x11cf,
-        {0x88, 0x4d, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24}};
-
-    com_ptr<IWbemLocator> locator;
-    if (FAILED(CoCreateInstance(kClsidWbemLocator, nullptr,
-                                CLSCTX_INPROC_SERVER, kIidIWbemLocator,
-                                locator.put_void())) ||
-        !locator) {
-        g_nextLhmWmiRetry = now + kHwInfoUnavailableRetryInterval;
+        if (g_lhm.reading && now - g_lhm.reading->capturedAt <=
+                                 LhmReadingLifetime(interval)) {
+            reading = g_lhm.reading;
+        }
+    }
+    if (!EnsureLhmWorker()) {
+        LogLhmState({LhmStatus::WorkerFailed}, settings.lhmPort);
+    }
+    if (!reading) {
         return;
     }
-
-    constexpr PCWSTR kNamespaces[] = {
-        L"ROOT\\LibreHardwareMonitor",
-        L"ROOT\\OpenHardwareMonitor",
-    };
-
-    com_ptr<IWbemServices> services;
-    for (PCWSTR nsName : kNamespaces) {
-        BSTR ns = SysAllocString(nsName);
-        if (!ns) {
-            continue;
-        }
-        HRESULT hr = locator->ConnectServer(ns, nullptr, nullptr, nullptr, 0,
-                                            nullptr, nullptr, services.put());
-        SysFreeString(ns);
-        if (SUCCEEDED(hr) && services) {
-            break;
-        }
-    }
-
-    if (!services) {
-        g_nextLhmWmiRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
-    }
-
-    CoSetProxyBlanket(services.get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE,
-                      nullptr, RPC_C_AUTHN_LEVEL_CALL,
-                      RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
-
-    BSTR queryLang = SysAllocString(L"WQL");
-    BSTR query = SysAllocString(
-        L"SELECT Name, Parent, Value FROM Sensor WHERE SensorType = 'Temperature'");
-    com_ptr<IEnumWbemClassObject> enumerator;
-    HRESULT hr = (queryLang && query)
-                     ? services->ExecQuery(
-                           queryLang, query,
-                           WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                           nullptr, enumerator.put())
-                     : E_OUTOFMEMORY;
-    SysFreeString(query);
-    SysFreeString(queryLang);
-    if (FAILED(hr) || !enumerator) {
-        g_nextLhmWmiRetry = now + kHwInfoUnavailableRetryInterval;
-        return;
-    }
-
-    int bestCpuScore = -1;
-    std::optional<double> bestCpuTemp;
-    int bestGpuScore = -1;
-    std::optional<double> bestGpuTemp;
-
-    while (true) {
-        com_ptr<IWbemClassObject> sensorObj;
-        ULONG returned = 0;
-        if (FAILED(enumerator->Next(1000, 1, sensorObj.put(), &returned)) ||
-            !returned || !sensorObj) {
-            break;
-        }
-
-        VARIANT nameVar{};
-        VARIANT parentVar{};
-        VARIANT valueVar{};
-        VariantInit(&nameVar);
-        VariantInit(&parentVar);
-        VariantInit(&valueVar);
-
-        if (SUCCEEDED(sensorObj->Get(L"Name", 0, &nameVar, nullptr, nullptr)) &&
-            SUCCEEDED(sensorObj->Get(L"Parent", 0, &parentVar, nullptr, nullptr)) &&
-            SUCCEEDED(sensorObj->Get(L"Value", 0, &valueVar, nullptr, nullptr)) &&
-            nameVar.vt == VT_BSTR && nameVar.bstrVal &&
-            parentVar.vt == VT_BSTR && parentVar.bstrVal) {
-            std::optional<double> rawVal;
-            if (valueVar.vt == VT_R4) {
-                rawVal = static_cast<double>(valueVar.fltVal);
-            } else if (valueVar.vt == VT_R8) {
-                rawVal = valueVar.dblVal;
-            }
-            if (rawVal) {
-                auto normalized = NormalizeTemperature(*rawVal, L"C");
-                if (normalized && *normalized > 0.0) {
-                    std::wstring parentStr(parentVar.bstrVal);
-                    std::wstring nameStr(nameVar.bstrVal);
-                    if (!snapshot.cpuTemp) {
-                        int cpuScore = CpuTemperatureScore(
-                            parentStr, nameStr, settings.cpuTempSensor);
-                        if (cpuScore > bestCpuScore ||
-                            (cpuScore == bestCpuScore && cpuScore >= 0 &&
-                             bestCpuTemp && *normalized > *bestCpuTemp)) {
-                            bestCpuScore = cpuScore;
-                            bestCpuTemp = *normalized;
-                        }
-                    }
-                    if (!snapshot.gpuTemp) {
-                        int gpuScore = GpuTemperatureScore(
-                            parentStr, nameStr, settings.gpuTempSensor,
-                            gpuAdapterName);
-                        if (gpuScore > bestGpuScore) {
-                            bestGpuScore = gpuScore;
-                            bestGpuTemp = *normalized;
-                        }
-                    }
-                }
-            }
-        }
-
-        VariantClear(&valueVar);
-        VariantClear(&parentVar);
-        VariantClear(&nameVar);
-    }
-
-    if (!snapshot.cpuTemp && bestCpuTemp) {
-        snapshot.cpuTemp = *bestCpuTemp;
+    if (!snapshot.cpuTemp && reading->cpu) {
+        snapshot.cpuTemp = reading->cpu;
         snapshot.cpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
     }
-    if (!snapshot.gpuTemp && bestGpuTemp) {
-        snapshot.gpuTemp = *bestGpuTemp;
+    if (!snapshot.gpuTemp && reading->gpu) {
+        snapshot.gpuTemp = reading->gpu;
         snapshot.gpuTempProvider = TemperatureProvider::LibreHardwareMonitor;
-    }
-
-    if (!bestCpuTemp && !bestGpuTemp) {
-        g_nextLhmWmiRetry = now + kHwInfoUnavailableRetryInterval;
-    } else {
-        g_nextLhmWmiRetry = {};
     }
 }
 
@@ -3090,8 +3807,8 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
             if (!snapshot.gpuTemp) {
                 ReadWindowsGpuTemperature(snapshot, settings);
             }
-            if (!snapshot.cpuTemp) {
-                ReadLibreHardwareMonitorWmi(snapshot, settings, gpuAdapterName);
+            if (!snapshot.cpuTemp || !snapshot.gpuTemp) {
+                ReadLibreHardwareMonitor(snapshot, settings, gpuAdapterName);
             }
             if (!snapshot.cpuTemp) {
                 ReadCoreTempSharedMemory(snapshot);
@@ -4436,8 +5153,7 @@ void MetricsWorkerProc() {
             InvalidateGpuAdapterCache();
             g_gpuTemperatureRetry = {};
             g_nextCpuPdhCounterRetry = {};
-            g_nextLhmWmiRetry = {};
-            g_nextLhmHttpRetry = {};
+            RetireLhmWorker();
             EnsureCpuPdhQuery(*settings);
             EnsurePdhQuery();
             // No near-zero settings-change sample. The next measurement gets
@@ -11114,8 +11830,7 @@ void CloseMetricSources() {
     ClosePdhQuery();
     CloseCpuPdhQuery();
     g_nextCpuPdhCounterRetry = {};
-    g_nextLhmWmiRetry = {};
-    g_nextLhmHttpRetry = {};
+    StopLhmWorker();
     InvalidateGpuAdapterCache();
     g_gpuTemperatureRetry = {};
     g_hwInfoSharedMemoryCache = {};
