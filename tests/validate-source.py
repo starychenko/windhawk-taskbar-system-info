@@ -388,16 +388,25 @@ def main() -> int:
     ]
     assert "case TemperatureSource::HwInfoAuto:" in temperature_dispatch
     # An explicit source reads its own provider and nothing else.
-    for source_case, reader in (
-        ("SharedMemory", "ReadHwInfoSharedMemory"),
-        ("GadgetRegistry", "ReadHwInfoGadgetRegistry"),
-        ("LibreHardwareMonitor", "ReadLibreHardwareMonitor"),
-        ("CoreTemp", "ReadCoreTempSharedMemory"),
+    for source_case, readers in (
+        ("HwInfoAuto", ["ReadHwInfoTemperatures"]),
+        ("SharedMemory", ["ReadHwInfoSharedMemory"]),
+        ("GadgetRegistry", ["ReadHwInfoGadgetRegistry"]),
+        ("LibreHardwareMonitor", ["ReadLibreHardwareMonitor"]),
+        ("CoreTemp", ["ReadCoreTempSharedMemory"]),
+        ("WindowsNative", ["ReadWindowsGpuTemperature", "ReadWindowsThermalZones"]),
     ):
         body = temperature_dispatch.split(f"case TemperatureSource::{source_case}:", 1)[
             1
         ].split("break;", 1)[0]
-        assert re.findall(r"\bRead\w+", body) == [reader], source_case
+        assert re.findall(r"\bRead\w+", body) == readers, source_case
+    assert re.findall(
+        r"\bRead\w+\(", extract_cpp_function(source, "ReadHwInfoTemperatures")
+    ) == [
+        "ReadHwInfoTemperatures(",
+        "ReadHwInfoSharedMemory(",
+        "ReadHwInfoGadgetRegistry(",
+    ]
     assert "ResolveGpuTemperatureAdapterName(settings)" in temperature_dispatch
     assert "ReadHwInfoTemperatures(snapshot, settings, gpuAdapterName," in temperature_dispatch
     assert "LogHwInfoGpuTemperatureMismatch" in temperature_dispatch

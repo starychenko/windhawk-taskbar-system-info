@@ -934,11 +934,28 @@ void TemperatureSourceMatrix() {
 
     // Nothing but the chosen program is ever used in its place.
     fake::mapping.clear(); fake::registry.clear(); fake::namedMappings.clear();
-    for (auto source : {Source::HwInfoAuto, Source::SharedMemory, Source::GadgetRegistry, Source::CoreTemp}) {
+    kmtQueryStatus = kStatusNotSupported;
+    settings.windowsThermalZoneFilter = L"no such zone";
+    for (auto source : {Source::HwInfoAuto, Source::SharedMemory, Source::GadgetRegistry, Source::CoreTemp, Source::WindowsNative}) {
+        // Only the chosen program is missing; every other one would answer.
+        fake::mapping.clear(); fake::registry.clear(); fake::namedMappings.clear();
+        if (source != Source::CoreTemp) publishCoreTemp();
+        if (source != Source::HwInfoAuto && source != Source::GadgetRegistry) publishGadget();
+        if (source != Source::HwInfoAuto && source != Source::SharedMemory) publishHwInfo();
         settings.temperatureSource = source;
-        auto snapshot = CollectMetrics(settings);
-        Check(!snapshot.cpuTemp && !snapshot.gpuTemp, "an explicit source without its program stays empty");
+        StopLhmWorker();
+        g_gpuTemperatureRetry = {};
+        fake::socketsOpened = 0; fake::openedMappings.clear();
+        for (int i = 0; i < 3; ++i) {
+            auto snapshot = CollectMetrics(settings);
+            Check(!snapshot.cpuTemp && !snapshot.gpuTemp, "an explicit source without its program stays empty");
+        }
+        Check(fake::socketsOpened == 0 && !g_lhm.thread, "an explicit source never turns to LibreHardwareMonitor");
+        Check(OpenedCoreTemp() == (source == Source::CoreTemp), "an explicit source never turns to Core Temp");
     }
+    fake::mapping.clear(); fake::registry.clear(); fake::namedMappings.clear();
+    kmtQueryStatus = 0; g_gpuTemperatureRetry = {};
+    settings.windowsThermalZoneFilter.clear();
 
     settings.temperatureSource = Source::Auto;
     g_nextCpuPdhCounterRetry = {};
