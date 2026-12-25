@@ -1001,6 +1001,8 @@ constexpr wchar_t kLightCriticalColor[] = L"#FFC42B1C";
 constexpr size_t kLhmMaximumResponseBytes = 4 * 1024 * 1024;
 constexpr size_t kLhmMaximumHeadBytes = 16 * 1024;
 constexpr size_t kLhmMaximumNodes = 32768;
+constexpr size_t kLhmMaximumTemperatures = 1024;
+constexpr size_t kLhmMaximumTextBytes = 512;  // Of one name, value or key.
 constexpr unsigned kLhmMaximumJsonDepth = 64;
 constexpr int kDefaultLhmPort = 8085;
 constexpr auto kLhmRequestTimeout = std::chrono::seconds(3);
@@ -2758,8 +2760,8 @@ std::wstring Utf8ToWide(std::string_view value) {
     return result;
 }
 
-// Strict JSON with limits on depth and node count. Only the fields of LhmNode
-// are kept; everything else is checked and skipped.
+// Strict JSON with limits on depth, node count and text length. Only the fields
+// of LhmNode are kept; everything else is checked and skipped.
 class LhmJsonParser {
   public:
     explicit LhmJsonParser(std::string_view text) : text_(text) {}
@@ -2992,11 +2994,14 @@ class LhmJsonParser {
         return true;
     }
 
-    bool ParseString(std::string* output) {
+    // Text beyond the limit is checked but not kept.
+    bool ParseString(std::string* text) {
         if (!Take('"')) {
             return false;
         }
         while (position_ < text_.size()) {
+            std::string* output =
+                text && text->size() < kLhmMaximumTextBytes ? text : nullptr;
             char character = text_[position_++];
             if (character == '"') {
                 return true;
@@ -3034,11 +3039,15 @@ class LhmJsonParser {
 };
 
 struct LhmTemperatureSensor {
-    std::wstring hardware;
-    std::wstring hardwareId;
     std::wstring label;
     std::wstring id;
     std::optional<double> celsius;
+};
+
+struct LhmHardware {
+    std::wstring name;
+    std::wstring id;
+    std::vector<LhmTemperatureSensor> sensors;
 };
 
 std::optional<double> LhmTemperature(const LhmNode& sensor) {
@@ -3059,15 +3068,20 @@ std::optional<double> LhmTemperature(const LhmNode& sensor) {
     return value && *value > 0.0 ? value : std::nullopt;
 }
 
-void CollectLhmTemperatures(const LhmNode& node,
+// False when there are more temperatures than any computer has.
+bool CollectLhmTemperatures(const LhmNode& node,
                             const LhmNode* parent,
                             const LhmNode* grandparent,
                             const LhmNode* hardware,
-                            std::vector<LhmTemperatureSensor>& result) {
+                            std::vector<LhmHardware>& result,
+                            size_t& count) {
     if (!node.hardwareId.empty()) {
         hardware = &node;
     }
     if (node.type == L"Temperature" && !node.sensorId.empty()) {
+        if (++count > kLhmMaximumTemperatures) {
+            return false;
+        }
         // "/amdcpu/0/temperature/2" belongs to the hardware "/amdcpu/0". Versions
         // before 0.9.5 don't mark the hardware node itself: it holds the group
         // of temperatures, so it is two levels above the sensor.
@@ -3078,23 +3092,37 @@ void CollectLhmTemperatures(const LhmNode& node,
         const LhmNode* owner = hardware ? hardware
                                : grandparent ? grandparent
                                              : parent;
-        result.push_back({owner ? owner->text : std::wstring(),
-                          node.sensorId.substr(0, end), node.text,
-                          node.sensorId, LhmTemperature(node)});
+        std::wstring_view name =
+            owner ? std::wstring_view(owner->text) : std::wstring_view();
+        std::wstring_view id = std::wstring_view(node.sensorId).substr(0, end);
+        if (result.empty() || result.back().name != name ||
+            result.back().id != id) {
+            result.push_back({std::wstring(name), std::wstring(id), {}});
+        }
+        result.back().sensors.push_back(
+            {node.text, node.sensorId, LhmTemperature(node)});
     }
     for (const LhmNode& child : node.children) {
-        CollectLhmTemperatures(child, &node, parent, hardware, result);
+        if (!CollectLhmTemperatures(child, &node, parent, hardware, result,
+                                    count)) {
+            return false;
+        }
     }
+    return true;
 }
 
-std::optional<std::vector<LhmTemperatureSensor>> ParseLhmTemperatures(
+std::optional<std::vector<LhmHardware>> ParseLhmTemperatures(
     std::string_view json) {
     auto root = LhmJsonParser(json).Parse();
     if (!root) {
         return std::nullopt;
     }
-    std::vector<LhmTemperatureSensor> result;
-    CollectLhmTemperatures(*root, nullptr, nullptr, nullptr, result);
+    std::vector<LhmHardware> result;
+    size_t count = 0;
+    if (!CollectLhmTemperatures(*root, nullptr, nullptr, nullptr, result,
+                                count)) {
+        return std::nullopt;
+    }
     return result;
 }
 
@@ -3112,12 +3140,13 @@ struct LhmSelection {
     bool gpuAmbiguous = false;
 };
 
-bool MatchesLhmFilter(const LhmTemperatureSensor& sensor,
-                      const std::wstring& filter) {
+bool MatchesLhmFilter(const LhmHardware& hardware,
+                      const LhmTemperatureSensor& sensor,
+                      const std::wstring& filterLower) {
     // The identifier is the only difference between two identical cards.
-    return Contains(ToLower(sensor.hardware + L" " + sensor.label + L" " +
-                            sensor.id),
-                    ToLower(filter));
+    return Contains(
+        ToLower(hardware.name + L" " + sensor.label + L" " + sensor.id),
+        filterLower);
 }
 
 int LhmCpuScore(const LhmTemperatureSensor& sensor) {
@@ -3144,15 +3173,15 @@ int LhmCpuScore(const LhmTemperatureSensor& sensor) {
     return CpuTemperatureScore(L"CPU", label, L"");
 }
 
-int LhmGpuIdentityScore(const LhmTemperatureSensor& sensor,
+int LhmGpuIdentityScore(const std::wstring& hardwareName,
                         const std::wstring& adapterName) {
     // "RTX 4070" is also a part of "RTX 4070 Ti", so an equal name goes first.
     if (!adapterName.empty() &&
-        NormalizeAdapterIdentity(sensor.hardware) ==
+        NormalizeAdapterIdentity(hardwareName) ==
             NormalizeAdapterIdentity(adapterName)) {
         return 10000;
     }
-    return GpuAdapterIdentityScore(sensor.hardware, adapterName);
+    return GpuAdapterIdentityScore(hardwareName, adapterName);
 }
 
 int LhmGpuScore(const LhmTemperatureSensor& sensor) {
@@ -3166,35 +3195,41 @@ int LhmGpuScore(const LhmTemperatureSensor& sensor) {
 }
 
 LhmSelection SelectLhmTemperatures(
-    const std::vector<LhmTemperatureSensor>& sensors,
+    const std::vector<LhmHardware>& hardware,
     const LhmRequest& request) {
     LhmSelection result;
+    std::wstring cpuFilter = ToLower(request.cpuFilter);
     int bestCpuScore = -1;
-    for (const auto& sensor : sensors) {
-        if (!sensor.celsius) {
-            continue;
-        }
-        if (!request.cpuFilter.empty()) {
-            if (!result.cpu && MatchesLhmFilter(sensor, request.cpuFilter)) {
+    for (const auto& item : hardware) {
+        for (const auto& sensor : item.sensors) {
+            if (!sensor.celsius) {
+                continue;
+            }
+            if (!cpuFilter.empty()) {
+                if (!result.cpu && MatchesLhmFilter(item, sensor, cpuFilter)) {
+                    result.cpu = sensor.celsius;
+                }
+                continue;
+            }
+            // Equally good sensors are cores or processors: show the hottest.
+            int score = LhmCpuScore(sensor);
+            if (score > bestCpuScore ||
+                (score >= 0 && score == bestCpuScore &&
+                 *sensor.celsius > *result.cpu)) {
+                bestCpuScore = score;
                 result.cpu = sensor.celsius;
             }
-            continue;
-        }
-        // Equally good sensors are cores or processors: show the hottest one.
-        int score = LhmCpuScore(sensor);
-        if (score > bestCpuScore ||
-            (score >= 0 && score == bestCpuScore &&
-             *sensor.celsius > *result.cpu)) {
-            bestCpuScore = score;
-            result.cpu = sensor.celsius;
         }
     }
 
     if (!request.gpuFilter.empty()) {
-        for (const auto& sensor : sensors) {
-            if (sensor.celsius && MatchesLhmFilter(sensor, request.gpuFilter)) {
-                result.gpu = sensor.celsius;
-                break;
+        std::wstring gpuFilter = ToLower(request.gpuFilter);
+        for (const auto& item : hardware) {
+            for (const auto& sensor : item.sensors) {
+                if (!result.gpu && sensor.celsius &&
+                    MatchesLhmFilter(item, sensor, gpuFilter)) {
+                    result.gpu = sensor.celsius;
+                }
             }
         }
         return result;
@@ -3207,17 +3242,17 @@ LhmSelection SelectLhmTemperatures(
     // several cards fit equally well, a temperature could belong to any of them.
     int bestIdentity = -1;
     std::wstring_view card;
-    for (const auto& sensor : sensors) {
-        if (!sensor.id.starts_with(L"/gpu-")) {
+    for (const auto& item : hardware) {
+        if (!item.id.starts_with(L"/gpu-")) {
             continue;
         }
-        int identity = LhmGpuIdentityScore(sensor, *request.gpuAdapter);
+        int identity = LhmGpuIdentityScore(item.name, *request.gpuAdapter);
         if (identity > bestIdentity) {
             bestIdentity = identity;
-            card = sensor.hardwareId;
+            card = item.id;
             result.gpuAmbiguous = false;
         } else if (identity >= 0 && identity == bestIdentity &&
-                   card != sensor.hardwareId) {
+                   card != item.id) {
             result.gpuAmbiguous = true;
         }
     }
@@ -3225,14 +3260,16 @@ LhmSelection SelectLhmTemperatures(
         return result;
     }
     int bestGpuScore = -1;
-    for (const auto& sensor : sensors) {
-        if (!sensor.celsius || card.empty() || sensor.hardwareId != card) {
+    for (const auto& item : hardware) {
+        if (card.empty() || item.id != card) {
             continue;
         }
-        int score = LhmGpuScore(sensor);
-        if (score > bestGpuScore) {
-            bestGpuScore = score;
-            result.gpu = sensor.celsius;
+        for (const auto& sensor : item.sensors) {
+            int score = sensor.celsius ? LhmGpuScore(sensor) : -1;
+            if (score > bestGpuScore) {
+                bestGpuScore = score;
+                result.gpu = sensor.celsius;
+            }
         }
     }
     return result;
@@ -3666,6 +3703,39 @@ void LogLhmState(const LhmLogState& state, int port) {
     }
 }
 
+struct LhmAttempt {
+    LhmStatus status = LhmStatus::Unreachable;
+    int httpStatus = 0;
+    LhmSelection selection{};
+};
+
+bool LhmStopRequested() {
+    std::lock_guard lock(g_lhm.mutex);
+    return g_lhm.stop;
+}
+
+LhmAttempt RequestLhmTemperatures(const LhmRequest& request) {
+    auto response =
+        FetchLhmData(request.port, kLhmRequestTimeout, g_lhm.wakeEvent);
+    LhmAttempt attempt{response.status, response.httpStatus};
+    if (response.status != LhmStatus::Connected) {
+        return attempt;
+    }
+    if (LhmStopRequested()) {
+        return {LhmStatus::Cancelled};
+    }
+    auto hardware = ParseLhmTemperatures(response.body);
+    if (!hardware) {
+        attempt.status = LhmStatus::InvalidResponse;
+        return attempt;
+    }
+    if (LhmStopRequested()) {
+        return {LhmStatus::Cancelled};
+    }
+    attempt.selection = SelectLhmTemperatures(*hardware, request);
+    return attempt;
+}
+
 void RunLhmWorker() {
     struct Winsock {
         WSADATA data{};
@@ -3707,22 +3777,14 @@ void RunLhmWorker() {
             continue;
         }
 
-        LhmResponse response;
+        LhmAttempt attempt;
         if (winsock.ready) {
-            response = FetchLhmData(request.port, kLhmRequestTimeout,
-                                    g_lhm.wakeEvent);
+            attempt = RequestLhmTemperatures(request);
         }
-        if (response.status == LhmStatus::Cancelled) {
+        if (attempt.status == LhmStatus::Cancelled) {
             continue;
         }
-        LhmSelection selection;
-        if (response.status == LhmStatus::Connected) {
-            if (auto sensors = ParseLhmTemperatures(response.body)) {
-                selection = SelectLhmTemperatures(*sensors, request);
-            } else {
-                response.status = LhmStatus::InvalidResponse;
-            }
-        }
+        const LhmSelection& selection = attempt.selection;
         bool useful = selection.cpu || selection.gpu;
         {
             std::lock_guard lock(g_lhm.mutex);
@@ -3734,8 +3796,8 @@ void RunLhmWorker() {
                                  SampleTime::clock::now()};
             }
         }
-        bool connected = response.status == LhmStatus::Connected;
-        LogLhmState({response.status, response.httpStatus,
+        bool connected = attempt.status == LhmStatus::Connected;
+        LogLhmState({attempt.status, attempt.httpStatus,
                      connected && !selection.cpu, selection.gpuAmbiguous},
                     request.port);
         failures = useful ? 0 : failures + 1;

@@ -162,18 +162,18 @@ void LhmDocuments() {
         " { \"Children\" : [ { \"Future\":{\"a\":[1,2.5e-3,true,null,{\"b\":\"}]\"}]}, \"Children\":[ {\"Children\":[{\"Value\":\"51.0 \\u00B0C\","
         "\"Type\":\"Temperature\",\"SensorId\":\"/intelcpu/0/temperature/9\",\"Text\":\"CPU \\u0050ackage\",\"Children\":[]}],\"Text\":\"Temperatures\"}],"
         "\"HardwareId\":\"/intelcpu/0\", \"Text\":\"Intel Core\"} ],\r\n\t\"Text\":\"Sensor\" } ");
-    Check(shuffled && shuffled->size() == 1 && shuffled->front().label == L"CPU Package" &&
-              shuffled->front().hardware == L"Intel Core" && shuffled->front().celsius == 51,
+    Check(shuffled && shuffled->size() == 1 && shuffled->front().name == L"Intel Core" && shuffled->front().sensors.size() == 1 &&
+              shuffled->front().sensors[0].label == L"CPU Package" && shuffled->front().sensors[0].celsius == 51,
           "keys may come in any order next to unknown fields");
     auto names = ParseLhmTemperatures(LhmDocument({LhmHardware(R"(A\"B\\C\/\u00e9 \uD83D\uDE00 \uD83D \u0000)", "/gpu-amd/0",
         {LhmSensor("/gpu-amd/0/temperature/0", "GPU Core \xD0\xA6", "50.0" + celsius)})}));
-    Check(names && names->front().hardware == L"A\"B\\C/\u00e9 \U0001F600 \uFFFD \uFFFD" && names->front().label == L"GPU Core \u0426",
+    Check(names && names->front().name == L"A\"B\\C/\u00e9 \U0001F600 \uFFFD \uFFFD" && names->front().sensors[0].label == L"GPU Core \u0426",
           "escapes, surrogate pairs and UTF-8 become text; broken ones a replacement character");
     // Without HardwareId the name is found next to the sensor's own group.
     auto olderNames = ParseLhmTemperatures(LhmDocument({LhmHardware("Board", "", {},
         {LhmHardware("Nuvoton NCT6798D", "", {LhmSensor("/lpc/nct6798d/0/temperature/1", "CPU", "39.0" + celsius)})})}));
-    Check(olderNames && olderNames->size() == 1 && olderNames->front().hardware == L"Nuvoton NCT6798D" &&
-              olderNames->front().hardwareId == L"/lpc/nct6798d/0", "nested hardware keeps its own name and identifier");
+    Check(olderNames && olderNames->size() == 1 && olderNames->front().name == L"Nuvoton NCT6798D" &&
+              olderNames->front().id == L"/lpc/nct6798d/0", "nested hardware keeps its own name and identifier");
 
     auto refuses = [](const string& text) { return !ParseLhmTemperatures(text); };
     const string valid = LhmDocument({LhmHardware("CPU", "/amdcpu/0", {LhmSensor("/amdcpu/0/temperature/2", "Core", "45.0" + celsius)})});
@@ -195,6 +195,18 @@ void LhmDocuments() {
     Check(refuses(deepNodes), "deeply nested sensor nodes are refused");
     string wide = "{\"Children\":["; for (size_t i = 0; i < kLhmMaximumNodes; ++i) wide += i ? ",{}" : "{}"; wide += "]}";
     Check(refuses(wide), "the number of nodes is limited");
+    auto manySensors = [&](size_t count) {
+        std::vector<string> sensors(count, LhmSensor("/amdcpu/0/temperature/2", "Core", "45.0" + celsius));
+        return LhmDocument({LhmHardware("CPU", "/amdcpu/0", sensors)});
+    };
+    Check(!refuses(manySensors(kLhmMaximumTemperatures)) && refuses(manySensors(kLhmMaximumTemperatures + 1)),
+          "the number of temperatures is limited");
+    for (string unit : {string("n"), string("\xD0\xA6"), string(R"(\u0426)"), string(R"(\uD83D\uDE00)")}) {
+        string name; for (int i = 0; i < 100000; ++i) name += unit;
+        auto cut = ParseLhmTemperatures(LhmDocument({LhmHardware(name, "/amdcpu/0", {LhmSensor("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "45.0" + celsius)})}));
+        Check(cut && cut->front().name.size() > 100 && cut->front().name.size() <= kLhmMaximumTextBytes &&
+                  SelectLhmTemperatures(*cut, LhmFor()).cpu == 45, "an endless name is cut and its sensor stays usable");
+    }
     std::mt19937 random(20261225);
     for (int i = 0; i < 20000; ++i) {
         string damaged = valid;
@@ -262,6 +274,44 @@ void LhmSensorChoice() {
     Check(ChooseLhm(mixed, LhmFor(L"NVIDIA GeForce RTX 4070", L"", L"hot spot")).gpu == 61, "a GPU filter may ask for the hot spot");
     std::vector<string> older{gpu("", {}, "x"), LhmHardware(nvidia, "", {LhmSensor("/gpu-nvidia/0/temperature/0", "GPU Core", "47.0" + c)})};
     Check(ChooseLhm(older, LhmFor(L"NVIDIA GeForce RTX 4070")).gpu == 47, "versions without HardwareId are matched the same way");
+}
+
+// One long name over many sensors: a small answer that must stay cheap.
+std::string LhmExpensiveMachine() {
+    std::vector<std::string> sensors;
+    for (size_t i = 0; i < kLhmMaximumTemperatures; ++i)
+        sensors.push_back(LhmSensor("/gpu-nvidia/0/temperature/" + std::to_string(i), "GPU Core", std::string("48.0 ") + kDegree + "C"));
+    return LhmDocument({LhmHardware(std::string(400000, 'N') + " 4070", "/gpu-nvidia/0", sensors)});
+}
+void LhmBoundedWork() {
+    auto measure = [](const std::string& document, const LhmRequest& request) {
+        allocatedBytes = 0; observeAllocatedBytes = true;
+        auto start = SampleTime::clock::now();
+        if (auto hardware = ParseLhmTemperatures(document)) SelectLhmTemperatures(*hardware, request);
+        double elapsed = std::chrono::duration<double, std::milli>(SampleTime::clock::now() - start).count();
+        observeAllocatedBytes = false;
+        return std::pair{allocatedBytes.load(), elapsed};
+    };
+    // The worst answers the limits let through: every kept field at its longest.
+    std::string longest(kLhmMaximumTextBytes, 'x'), full;
+    {
+        std::vector<std::string> cards;
+        for (size_t i = 0; i < kLhmMaximumTemperatures; ++i) {
+            auto card = "/gpu-nvidia/" + std::to_string(i);
+            cards.push_back(LhmHardware(longest, card, {LhmSensor(card + "/temperature/0", longest, "48.0" + longest)}));
+        }
+        full = LhmDocument(cards);
+    }
+    Check(full.size() < kLhmMaximumResponseBytes, "the reference answer fits the size limit");
+    size_t most = 0; double slowest = 0;
+    for (const auto& document : {LhmExpensiveMachine(), full})
+        for (const auto& request : {LhmFor(L"NVIDIA GeForce RTX 4070"), LhmFor(L"", L"no such sensor", L"no such sensor")}) {
+            auto [bytes, milliseconds] = measure(document, request);
+            most = std::max(most, bytes); slowest = std::max(slowest, milliseconds);
+        }
+    std::cout << "      costliest LibreHardwareMonitor answer: " << most / 1048576 << " MiB allocated in total, " << slowest << " ms\n";
+    Check(most < 64 * 1048576, "an answer costs memory in proportion to its size");
+    Check(slowest < 500, "an answer is processed in a fraction of a second");
 }
 
 void LhmHttpAnswers() {
@@ -604,6 +654,20 @@ void LhmWorkerLifecycle() {
         double elapsed = stop();
         if (elapsed >= kPromptMilliseconds) std::cerr << item.name << ": stop took " << elapsed << " ms\n";
         Check(elapsed < kPromptMilliseconds, "a stop is prompt in every state");
+        fake::logLines.clear();
+    }
+
+    // A stop while a costly answer is being processed.
+    {
+        LoopbackServer server(Answers(HttpOk(LhmExpensiveMachine())));
+        useServer(server.Port());
+        for (int i = 0; i < 5; ++i) {
+            int before = server.connections;
+            sample();
+            Check(WaitUntil([&] { return server.connections > before; }), "the client asks for the costly answer");
+            Sleep(i * 3);
+            Check(stop() < kPromptMilliseconds, "a stop does not wait for a costly answer");
+        }
         fake::logLines.clear();
     }
 

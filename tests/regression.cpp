@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstdlib>
 #include <new>
 
@@ -5,7 +6,12 @@ bool observeTableAllocations = false;
 bool failNextAllocation = false;
 size_t sensorTableAllocation = 0, readingTableAllocation = 0, tableAllocations = 0;
 void (*mutateTablePublication)() = nullptr;
+// Everything allocated while observed. Freed memory is not subtracted, so the
+// peak can only be lower.
+std::atomic<bool> observeAllocatedBytes{false};
+std::atomic<size_t> allocatedBytes{0};
 void* operator new(size_t size) {
+    if (observeAllocatedBytes) allocatedBytes += size;
     if (failNextAllocation) {
         failNextAllocation = false;
         throw std::bad_alloc();
@@ -1755,6 +1761,7 @@ int main() {
         std::cout << "PASS: CPU sensor choice is unchanged apart from a separate Tdie\n";
         LhmDocuments();
         LhmSensorChoice();
+        LhmBoundedWork();
         LhmHttpAnswers();
         std::cout << "PASS: LibreHardwareMonitor documents, sensor choice and HTTP answers\n";
         LhmSockets();
