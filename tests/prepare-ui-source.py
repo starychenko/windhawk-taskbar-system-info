@@ -22,6 +22,28 @@ inject(
     "if (g_borderRevokeTestHook) g_borderRevokeTestHook(property);\n"
     "            host.UnregisterPropertyChangedCallback(property, *token);",
 )
+# Every handler of the main widget is counted for as long as XAML keeps it.
+inject(
+    "struct WidgetBorderSubscriptions {",
+    "std::atomic<int> g_testHandlers{0};\n"
+    "struct TestHandler {\n"
+    "    TestHandler() { ++g_testHandlers; }\n"
+    "    TestHandler(TestHandler const&) { ++g_testHandlers; }\n"
+    "    ~TestHandler() { --g_testHandlers; }\n"
+    "};\n"
+    "struct WidgetBorderSubscriptions {",
+)
+for handler in (
+    "auto changed = [](DependencyObject const& sender,",
+    "g_timer.Tick([](IInspectable const&",
+    "auto sizeChanged = [](auto const&",
+    "root.LayoutUpdated([](auto const&",
+    "g_widget.ActualThemeChanged(\n        [](auto const&",
+    "[revoker](IInspectable const& sender,",
+):
+    captures = handler[handler.index("[") + 1 : handler.index("]")]
+    counted = ", ".join(filter(None, (captures, "counted = TestHandler{}")))
+    inject(handler, handler.replace(f"[{captures}]", f"[{counted}]"))
 inject(
     "FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {",
     "FrameworkElement (*g_testFindTaskbarFrame)(HWND) = nullptr;\n"
@@ -56,6 +78,61 @@ if source.count(copy_property_removal) != 3:
 source = source.replace(
     copy_property_removal, "RemoveCopyPropertyForTest(window, kCopyProperty);"
 )
+# The test has a desktop of its own; the programs of a live run are on the usual one.
+inject(
+    "void PanelSampler::MarkWindows() {\n"
+    "    // Nothing in the callback can throw into Windows.\n"
+    "    EnumWindows(",
+    "BOOL EnumAppWindowsForTest(WNDENUMPROC callback, LPARAM parameter) {\n"
+    "    HDESK desktop = OpenDesktopW(L\"Default\", 0, FALSE, DESKTOP_READOBJECTS | DESKTOP_ENUMERATE);\n"
+    "    BOOL result = desktop && EnumDesktopWindows(desktop, callback, parameter);\n"
+    "    if (desktop) CloseDesktop(desktop);\n"
+    "    return result;\n"
+    "}\n"
+    "void PanelSampler::MarkWindows() {\n"
+    "    EnumAppWindowsForTest(",
+)
+# The panel reads synthetic data, unless the run is a live one, and never starts
+# another program.
+start = source.index("// ===================== Details panel ===")
+end = source.index("// =================== End of details panel ===")
+body = source[start:end]
+for anchor, replacement in {
+    "LatestPanelData()": "panelTest::Latest()",
+    "PanelTotalsHistory()": "panelTest::Totals()",
+    "StartPanelSampler()": "panelTest::Start()",
+    "StopPanelSampler()": "panelTest::Stop()",
+    "return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_UKRAINIAN;":
+        "return panelTest::ukrainian;",
+    "wchar_t text[8]{};":
+        "return panelTest::ukrainian ? L\",\" : L\".\";\n    wchar_t text[8]{};",
+    "ShellExecuteExW(&info)": "++panelTest::launches",
+    # One failure while the panel is built, one between the two lists of rows.
+    "auto rest = PanelPart<StackPanel>(p, L\"Rest\");":
+        "auto rest = PanelPart<StackPanel>(p, L\"Rest\");\n"
+        "    if (std::exchange(panelTest::failBuild, false)) throw std::bad_alloc();",
+    "shown.insert(shown.begin() + i, wanted[i]);":
+        "if (std::exchange(panelTest::failRows, false)) throw std::bad_alloc();\n"
+        "                shown.insert(shown.begin() + i, wanted[i]);",
+    "(contrast.dwFlags & HCF_HIGHCONTRASTON);":
+        "(panelTest::contrast || (contrast.dwFlags & HCF_HIGHCONTRASTON));",
+}.items():
+    if anchor not in body:
+        raise RuntimeError(f"Panel test anchor changed: {anchor}")
+    body = body.replace(anchor, replacement)
+hooks = """namespace panelTest {
+std::shared_ptr<const PanelData> data;
+std::vector<PanelTotals> totals;
+bool live = false, ukrainian = false, contrast = false, running = false;
+bool failBuild = false, failRows = false;
+int starts = 0, launches = 0;
+std::shared_ptr<const PanelData> Latest() { return live ? LatestPanelData() : data; }
+std::vector<PanelTotals> Totals() { return live ? PanelTotalsHistory() : totals; }
+bool Start() { ++starts; return running = !live || StartPanelSampler(); }
+void Stop() { running = false; if (live) StopPanelSampler(); }
+}  // namespace panelTest
+"""
+source = source[:start] + hooks + body + source[end:]
 output = ROOT / "build-ui-smoke" / "instrumented-mod.wh.cpp"
 output.parent.mkdir(parents=True, exist_ok=True)
 output.write_text(source, encoding="utf-8", newline="\n")

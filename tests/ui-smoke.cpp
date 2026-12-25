@@ -568,14 +568,31 @@ void CheckDeepTaskbarButton(
     std::wcout << L"PASS: deeply nested renamed taskbar button is mapped as occupied\n";
 }
 
+#include "details-panel-ui.inc.cpp"
+#include "details-panel-live.inc.cpp"
+#include "details-panel-docs.inc.cpp"
+#include "taskbar-shutdown.inc.cpp"
+
 int wmain(int argc, wchar_t** argv) {
+    // An opened panel activates its window, so this must not run where a person
+    // works: run-ui-smoke.ps1 starts it on a desktop of its own.
+    BOOL inUse = TRUE;
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &inUse,
+                              sizeof(inUse), nullptr);
+    if (inUse) {
+        std::cerr << "Start this test with run-ui-smoke.ps1\n";
+        return 2;
+    }
     std::wcout << std::unitbuf;
-    if (argc != 2) return 2;
+    if (argc == 3 && !wcscmp(argv[1], L"--shutdown")) return shutdownTest::Run(_wtoi(argv[2]));
+    bool live = argc == 3 && !wcscmp(argv[2], L"--live-panel");
+    bool pictures = argc == 3 && !wcscmp(argv[2], L"--panel-pictures");
+    if (argc != 2 && !live && !pictures) return 2;
     init_apartment(apartment_type::single_threaded);
     Windows::UI::Xaml::Hosting::WindowsXamlManager manager{nullptr};
     Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island{nullptr};
     HWND window = nullptr;
-    int result = 0;
+    int result = live || pictures || shutdownTest::RunAll() ? 0 : 1;
     try {
         manager = Windows::UI::Xaml::Hosting::WindowsXamlManager::InitializeForCurrentThread();
         CheckTaskbarFrameDiscovery();
@@ -609,7 +626,13 @@ int wmain(int argc, wchar_t** argv) {
         HWND child = nullptr;
         check_hresult(native->get_WindowHandle(&child));
         SetWindowPos(child, nullptr, 0, 0, 520, 64, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (live) {
+            LivePanelChecks(island, child, argv[1]);
+        } else if (pictures) {
+            DocumentPanel(island, child, argv[1]);
+        } else {
         CheckDeepTaskbarButton(island);
+        DetailsPanelChecks(island, window, child, argv[1]);
         Grid frame;
         Grid root;
         root.Name(L"RootGrid");
@@ -1893,6 +1916,7 @@ int wmain(int argc, wchar_t** argv) {
             g_capacityBudgets != capacityBudgets || g_widgetFontMetrics.widths != fontWidths)
             throw std::runtime_error("Move teardown discarded reusable plain font measurements");
         std::wcout << L"PASS: XAML resize/restore, mapping/cache, margins, reservation rollback, preview renders, history-preserving teardown\n";
+        }
 
     } catch (const hresult_error& error) {
         std::wcerr << L"XAML failure 0x" << std::hex << static_cast<uint32_t>(error.code())
