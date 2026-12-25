@@ -1416,6 +1416,8 @@ void NativeTemperatureRecovery() {
     g_d3dkmtQueryAdapterInfo = nullptr;
 }
 
+#include "temperature-providers.inc.cpp"
+
 void PlacementClassOwnership() {
     for (auto name : {kMoveWindowClass, kPlacementWindowClass}) {
         bool registered = false;
@@ -1713,6 +1715,9 @@ int main() {
         std::cout << "PASS: production PDH stale/parked/LUID/error/priming paths\n";
         NativeTemperatureRecovery();
         std::cout << "PASS: native temperature refusal/backoff/open failure/same-LUID recovery\n";
+        CoreTempReadings();
+        ExplicitTemperatureSources();
+        std::cout << "PASS: Core Temp units, TjMax, topology, frozen block and isolation of explicit sources\n";
         MoveWindowLifecycle();
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();

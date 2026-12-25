@@ -2473,11 +2473,13 @@ void ReadWindowsThermalZones(MetricsSnapshot& snapshot,
 void ReadWindowsGpuTemperature(MetricsSnapshot& snapshot,
                                const ModSettings& settings);
 
+// Beginning of the shared memory block described in Core Temp's developer
+// documentation. The older and the current mapping share this part.
 #pragma pack(push, 1)
 struct CoreTempSharedData {
     uint32_t uiLoad[256];
     uint32_t uiTjMax[128];
-    uint32_t uiCoreCnt;
+    uint32_t uiCoreCnt;  // Cores in each processor.
     uint32_t uiCPUCnt;
     float fTemp[256];
     float fVID;
@@ -2489,90 +2491,108 @@ struct CoreTempSharedData {
     uint8_t ucDeltaToTjMax;
 };
 #pragma pack(pop)
+static_assert(sizeof(CoreTempSharedData) == 2686);
 
-void ReadCoreTempSharedMemory(MetricsSnapshot& snapshot) {
-    if (snapshot.cpuTemp) {
-        return;
-    }
-
-    constexpr PCWSTR kMappingNames[] = {
-        L"CoreTempMappingObjectEx",
-        L"Global\\CoreTempMappingObjectEx",
-        L"CoreTempMappingObject",
-        L"Global\\CoreTempMappingObject",
-    };
-
-    HANDLE mapping = nullptr;
-    for (PCWSTR name : kMappingNames) {
-        mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
-        if (mapping) {
-            break;
-        }
-    }
-    if (!mapping) {
-        return;
-    }
-
-    const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    if (!view) {
-        CloseHandle(mapping);
-        return;
-    }
-
+struct CoreTempPublication {
     CoreTempSharedData data{};
-    bool copied = false;
-    MEMORY_BASIC_INFORMATION memoryInfo{};
-    if (VirtualQuery(view, &memoryInfo, sizeof(memoryInfo)) ==
-            sizeof(memoryInfo) &&
-        memoryInfo.RegionSize >= sizeof(CoreTempSharedData)) {
-        const auto* base = static_cast<const uint8_t*>(memoryInfo.BaseAddress);
-        const auto* current = static_cast<const uint8_t*>(view);
-        if (current >= base &&
-            static_cast<size_t>(current - base) <= memoryInfo.RegionSize &&
-            memoryInfo.RegionSize - static_cast<size_t>(current - base) >=
-                sizeof(CoreTempSharedData)) {
-            std::memcpy(&data, view, sizeof(CoreTempSharedData));
-            copied = true;
-        }
-    }
-    UnmapViewOfFile(view);
-    CloseHandle(mapping);
+    SampleTime lastChange{};
+};
+std::optional<CoreTempPublication> g_coreTempPublication;
+constexpr auto kCoreTempPublicationLifetime = std::chrono::seconds(60);
 
-    if (!copied || data.uiLoad[0] == kHwInfoSignature ||
-        data.uiCoreCnt == 0 || data.uiCoreCnt > 256 ||
-        data.uiCPUCnt == 0 || data.uiCPUCnt > 128 ||
-        data.ucFahrenheit > 1 || data.ucDeltaToTjMax > 1 ||
-        data.sCPUName[0] == '\0') {
-        return;
+std::optional<double> CoreTempCpuTemperature(const CoreTempSharedData& data) {
+    uint64_t coreCount = uint64_t{data.uiCoreCnt} * data.uiCPUCnt;
+    if (coreCount == 0 || coreCount > std::size(data.fTemp) ||
+        data.uiCPUCnt > std::size(data.uiTjMax) || data.ucFahrenheit > 1 ||
+        data.ucDeltaToTjMax > 1) {
+        return std::nullopt;
     }
 
-    size_t corePerCpu = static_cast<size_t>(data.uiCoreCnt);
-    size_t totalCores = std::min<size_t>(
-        corePerCpu * static_cast<size_t>(data.uiCPUCnt),
-        std::size(data.fTemp));
-
-    std::optional<double> maxCelsius;
-    for (size_t i = 0; i < totalCores; ++i) {
-        double rawTemp = static_cast<double>(data.fTemp[i]);
-        if (!std::isfinite(rawTemp) || rawTemp <= 0.0) {
+    std::optional<double> hottest;
+    bool anyReading = false;
+    for (size_t i = 0; i < coreCount; ++i) {
+        double value = data.fTemp[i];
+        if (!std::isfinite(value) || value < 0.0) {
             continue;
         }
-        size_t cpuIdx = std::min<size_t>(i / corePerCpu,
-                                         std::size(data.uiTjMax) - 1);
-        if (data.ucDeltaToTjMax != 0 && data.uiTjMax[cpuIdx] > 0) {
-            rawTemp = static_cast<double>(data.uiTjMax[cpuIdx]) - rawTemp;
+        anyReading |= value > 0.0;
+        std::optional<double> celsius;
+        if (data.ucDeltaToTjMax) {
+            // The value is the distance to TjMax. Without a limit it says
+            // nothing about the temperature itself.
+            double tjMax = data.uiTjMax[i / data.uiCoreCnt];
+            if (tjMax <= 0.0) {
+                continue;
+            }
+            if (data.ucFahrenheit) {
+                // Versions before 1.20.1 left TjMax in Celsius. The two ranges
+                // do not overlap: 60-125 °C is 140-257 °F.
+                if (tjMax > 130.0) {
+                    tjMax = (tjMax - 32.0) * 5.0 / 9.0;
+                }
+                value *= 5.0 / 9.0;
+            }
+            celsius = NormalizeTemperature(tjMax - value, L"C");
+        } else {
+            celsius = NormalizeTemperature(value,
+                                           data.ucFahrenheit ? L"F" : L"C");
         }
-        auto normalized = NormalizeTemperature(
-            rawTemp, data.ucFahrenheit != 0 ? L"F" : L"C");
-        if (normalized && *normalized > 0.0) {
-            maxCelsius = maxCelsius ? std::max(*maxCelsius, *normalized)
-                                    : *normalized;
+        if (celsius && *celsius > 0.0) {
+            hottest = std::max(hottest.value_or(0.0), *celsius);
         }
     }
+    // A single zero distance is a core at its limit, but a block with nothing
+    // except zeros has not been filled yet.
+    return anyReading ? hottest : std::nullopt;
+}
 
-    if (maxCelsius) {
-        snapshot.cpuTemp = *maxCelsius;
-        snapshot.cpuTempProvider = TemperatureProvider::CoreTempSharedMemory;
+std::optional<CoreTempSharedData> CopyCoreTempSharedData(PCWSTR name) {
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!mapping) {
+        return std::nullopt;
+    }
+    std::optional<CoreTempSharedData> result;
+    if (const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0)) {
+        MEMORY_BASIC_INFORMATION memoryInfo{};
+        if (VirtualQuery(view, &memoryInfo, sizeof(memoryInfo)) &&
+            memoryInfo.BaseAddress == view &&
+            memoryInfo.RegionSize >= sizeof(CoreTempSharedData)) {
+            std::memcpy(&result.emplace(), view, sizeof(CoreTempSharedData));
+        }
+        UnmapViewOfFile(view);
+    }
+    CloseHandle(mapping);
+    return result;
+}
+
+void ReadCoreTempSharedMemory(MetricsSnapshot& snapshot,
+                              SampleTime now = SampleTime::clock::now()) {
+    // The documented names, current block first. Core Temp creates them in the
+    // session of the signed-in user, which is also Explorer's.
+    for (PCWSTR name : {L"CoreTempMappingObjectEx", L"CoreTempMappingObject"}) {
+        auto data = CopyCoreTempSharedData(name);
+        if (!data) {
+            continue;
+        }
+        auto temperature = CoreTempCpuTemperature(*data);
+        if (!temperature) {
+            continue;
+        }
+        // The block has no timestamp and stays readable after Core Temp exits
+        // while another program holds it. Core loads and clocks keep changing
+        // on a live system, so a block that never does is abandoned.
+        if (!g_coreTempPublication ||
+            std::memcmp(&g_coreTempPublication->data, &*data, sizeof(*data)) !=
+                0) {
+            g_coreTempPublication = {*data, now};
+        }
+        if (now - g_coreTempPublication->lastChange <=
+            kCoreTempPublicationLifetime) {
+            snapshot.cpuTemp = *temperature;
+            snapshot.cpuTempProvider =
+                TemperatureProvider::CoreTempSharedMemory;
+        }
+        return;
     }
 }
 
@@ -3040,12 +3060,6 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
             usedHwInfo = true;
             ReadHwInfoSharedMemory(snapshot, settings, gpuAdapterName,
                                    hwInfoDiagnostics);
-            if (!snapshot.cpuTemp) {
-                ReadCoreTempSharedMemory(snapshot);
-            }
-            if (!snapshot.cpuTemp) {
-                ReadLibreHardwareMonitorWmi(snapshot, settings, gpuAdapterName);
-            }
             break;
 
         case TemperatureSource::GadgetRegistry:
@@ -3057,12 +3071,6 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
         case TemperatureSource::WindowsNative:
             ReadWindowsGpuTemperature(snapshot, settings);
             ReadWindowsThermalZones(snapshot, settings);
-            if (!snapshot.cpuTemp) {
-                ReadLibreHardwareMonitorWmi(snapshot, settings, gpuAdapterName);
-            }
-            if (!snapshot.cpuTemp) {
-                ReadCoreTempSharedMemory(snapshot);
-            }
             break;
 
         case TemperatureSource::Disabled:
@@ -11112,6 +11120,7 @@ void CloseMetricSources() {
     g_gpuTemperatureRetry = {};
     g_hwInfoSharedMemoryCache = {};
     g_hwInfoGadgetRegistryCache = {};
+    g_coreTempPublication.reset();
     g_networkCounters = {};
     g_nextPdhCounterRetry = {};
     g_nextPdhRecovery = {};
