@@ -5750,7 +5750,7 @@ struct PanelApp {
     std::optional<double> vramMb;
     bool isWindows = false;
     std::vector<PanelAppPart> parts;  // By CPU; they add up to the app.
-    // Not averaged, since opening, up to 60 s.
+    // Not averaged, since opening, up to 60 s. Not a number: it didn't run.
     std::vector<std::pair<SampleTime, float>> cpuHistory;
 };
 
@@ -5851,10 +5851,12 @@ std::wstring CleanPanelName(std::wstring name) {
     return name;
 }
 
-// The first folder below the usual roots, or the second one when the first is
-// only a shelf for many programs or the name of the company. Empty when the
-// program has no folder of its own.
+// The first folder below the usual roots that is not a shelf for many programs,
+// or the one inside it when it bears the name of the company. Outside of those
+// roots the first folder of a drive is always a shelf: C:\tools, D:\Soft. Empty
+// when the program has no folder of its own.
 std::wstring PanelInstallFolder(const std::wstring& path,
+                                const std::wstring& company,
                                 const std::wstring& vendor,
                                 const std::vector<std::wstring>& roots) {
     constexpr std::wstring_view kSteam = L"\\steamapps\\common\\";
@@ -5862,34 +5864,35 @@ std::wstring PanelInstallFolder(const std::wstring& path,
         return {};  // On a network.
     }
     size_t start = 3;
+    bool shelf = true;
     if (size_t steam = path.find(kSteam); steam != std::wstring::npos) {
         start = steam + kSteam.size();
+        shelf = false;
     } else {
         for (const auto& root : roots) {
             if (path.starts_with(root)) {
                 start = root.size();
+                shelf = false;
                 break;
             }
         }
     }
-    size_t end = path.find(L'\\', start);
-    if (end == std::wstring::npos) {
-        return {};
-    }
-    std::wstring first = path.substr(start, end - start);
-    bool shelf = PanelNameIsOneOf(
-        first, {L"common files", L"microsoft", L"games", L"program files",
-                L"program files (x86)", L"programs", L"apps", L"downloads",
-                L"desktop", L"documents"});
-    if (shelf || first == vendor) {
-        size_t second = path.find(L'\\', end + 1);
-        if (second != std::wstring::npos) {
-            end = second;
-        } else if (shelf) {
-            return {};
+    for (size_t end; (end = path.find(L'\\', start)) != std::wstring::npos;
+         start = end + 1, shelf = false) {
+        std::wstring name = path.substr(start, end - start);
+        if (shelf ||
+            PanelNameIsOneOf(name, {L"common files", L"microsoft", L"games",
+                                    L"program files", L"programs", L"apps",
+                                    L"scoop", L"temp", L"downloads", L"desktop",
+                                    L"documents"})) {
+            continue;
         }
+        if (name.size() >= vendor.size() && company.starts_with(name)) {
+            end = std::min(path.find(L'\\', end + 1), path.rfind(L'\\'));
+        }
+        return path.substr(0, end);
     }
-    return path.substr(0, end);
+    return {};
 }
 
 void ClassifyPanelProcess(PanelProcess& process, const PanelFolders& folders) {
@@ -5923,7 +5926,8 @@ void ClassifyPanelProcess(PanelProcess& process, const PanelFolders& folders) {
                        file == L"conhost.exe" ||
                        file.starts_with(L"crashpad_handler");
     if (!inWindows && !process.windowsPart) {
-        process.folder = PanelInstallFolder(path, process.vendor, folders.roots);
+        process.folder = PanelInstallFolder(path, company, process.vendor,
+                                            folders.roots);
     }
     process.key = process.package.empty() || process.windowsPart
                       ? L"app:" + path
@@ -6015,8 +6019,10 @@ void DecidePanelOwner(PanelProcess& process) {
             : process.windowsPart && !process.shell ? PanelOwner::Windows
                                                     : PanelOwner::Program);
     } else if (starter->owner == PanelOwner::Tools) {
-        // The real starter is gone, so the program goes by its own name.
-        process.shell || (process.windowsPart && !process.showedWindow)
+        // The real starter is gone, so the program goes by its own name, except
+        // for the other processes of a browser without windows.
+        bool same = process.windowsPart || process.key == starter->key;
+        process.shell || (same && !process.showedWindow)
             ? join()
             : own(PanelOwner::Program);
     } else if (process.showedWindow && process.key != starter->key &&
@@ -6093,11 +6099,14 @@ void NamePanelGroup(PanelGroup& group) {
                           !process.console,
                           process.key == root.key, -process.created);
     };
-    std::wstring appName, common;
+    const PanelProcess* named = nullptr;
+    std::wstring common;
     std::vector<std::wstring> names;
     for (const PanelProcess* member : group.members) {
-        if (appName.empty() && member->package == root.package) {
-            appName = member->appName;
+        // A package can hold several apps; the one with a window comes first.
+        if (member->package == root.package && !member->appName.empty() &&
+            (!named || (member->showedWindow && !named->showedWindow))) {
+            named = member;
         }
         if (member->package != root.package ||
             (root.package.empty() && member->folder != root.folder) ||
@@ -6118,8 +6127,7 @@ void NamePanelGroup(PanelGroup& group) {
     if (!root.package.empty()) {
         // "Vendor.AppName_hash", as long as no process has the name from Start.
         std::wstring id = root.package.substr(0, root.package.find(L'_'));
-        group.name =
-            appName.empty() ? id.substr(id.rfind(L'.') + 1) : appName;
+        group.name = named ? named->appName : id.substr(id.rfind(L'.') + 1);
         return;
     }
     if (!best) {
@@ -6172,28 +6180,27 @@ std::vector<PanelGroup> GroupPanelProcesses(const PanelTable& table) {
         group.members.push_back(process.get());
     }
 
-    // Background parts and services join the running app from the same folder.
-    // Without such an app they join each other if the company is the same.
+    // Background parts and services join the running app of the same company
+    // from the same folder, or each other when there is no such app.
+    auto homeOf = [](const PanelGroup& group) {
+        const PanelProcess& root = *group.root;
+        return group.owner != PanelOwner::Program || root.folder.empty() ||
+                       root.vendor.empty()
+                   ? std::wstring()
+                   : root.folder + L'\n' + root.vendor;
+    };
+    std::unordered_map<std::wstring, PanelGroup*> homes;
+    for (auto& [key, group] : groups) {
+        PanelGroup*& first = homes[homeOf(group)];
+        if (!first || (group.app && !first->app)) {
+            first = &group;
+        }
+    }
     for (auto it = groups.begin(); it != groups.end();) {
         PanelGroup& group = it->second;
-        const std::wstring& folder = group.root->folder;
-        PanelGroup* target = nullptr;
-        if (group.owner == PanelOwner::Program && !group.app &&
-            !folder.empty()) {
-            for (auto& [key, other] : groups) {
-                if (other.owner == PanelOwner::Program &&
-                    other.root->folder == folder &&
-                    (other.app || (!target && key < group.key &&
-                                   !group.root->vendor.empty() &&
-                                   other.root->vendor == group.root->vendor))) {
-                    target = &other;
-                    if (other.app) {
-                        break;
-                    }
-                }
-            }
-        }
-        if (!target) {
+        std::wstring home = homeOf(group);
+        PanelGroup* target = homes[home];
+        if (home.empty() || group.app || target == &group) {
             ++it;
             continue;
         }
@@ -6383,12 +6390,69 @@ std::wstring PickPanelDiskLeader(const PanelData& data,
 // "AMD Ryzen 5 3600" out of "AMD Ryzen 5 3600 6-Core Processor".
 std::wstring PanelProcessorName(std::wstring name) {
     name = CleanPanelName(std::move(name));
-    name.resize(std::min({name.find(L" @"), name.find(L" CPU"), name.size()}));
+    name.resize(std::min({name.find(L" @"), name.find(L" w/ "),
+                          name.find(L" with "), name.size()}));
+    if (size_t word = name.find(L" CPU"); word != std::wstring::npos) {
+        name.erase(word, 4);  // The model can follow it.
+    }
+    name.erase(std::unique(name.begin(), name.end(),
+                           [](wchar_t a, wchar_t b) {
+                               return a == L' ' && b == L' ';
+                           }),
+               name.end());
     if (size_t cores = name.find(L"-Core Processor");
         cores != std::wstring::npos) {
         name.resize(std::min(name.rfind(L' ', cores), cores));
     }
     return CleanPanelName(std::move(name));
+}
+
+// A browser without windows by its command line. An address can hold the same
+// word, so only a separate switch counts.
+bool PanelSwitchIsHeadless(std::wstring_view command) {
+    bool quoted = false;
+    for (size_t start = 0, end = 0; start < command.size(); start = ++end) {
+        for (; end < command.size() && (quoted || command[end] != L' '); end++) {
+            quoted ^= command[end] == L'"';
+        }
+        std::wstring_view argument = command.substr(start, end - start);
+        if (argument == L"--" || argument == L"--single-argument") {
+            return false;  // Only addresses follow.
+        }
+        size_t name = argument.find_first_not_of(L'-');
+        if (name == 1 || name == 2) {
+            argument.remove_prefix(name);
+            if (argument.substr(0, argument.find(L'=')) == L"headless") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+using PanelHistories =
+    std::unordered_map<std::wstring, std::vector<std::pair<SampleTime, float>>>;
+
+// An app that doesn't run now gets one empty sample, so that its graph has a gap
+// if it comes back.
+void ExtendPanelHistories(PanelHistories& histories,
+                          const std::vector<PanelApp>& apps,
+                          const PanelTick& tick,
+                          SampleTime at) {
+    for (const PanelApp& app : apps) {
+        histories[app.key].push_back(
+            {at, static_cast<float>(tick.apps.at(app.key).cpu)});
+    }
+    std::erase_if(histories, [at](auto& item) {
+        auto& [key, samples] = item;
+        if (samples.back().first != at && std::isfinite(samples.back().second)) {
+            samples.push_back({at, std::numeric_limits<float>::quiet_NaN()});
+        }
+        std::erase_if(samples, [at](const auto& sample) {
+            return at - sample.first > kPanelHistory;
+        });
+        return samples.empty();
+    });
 }
 
 // ---- What the metrics worker contributes.
@@ -6956,8 +7020,7 @@ class PanelSampler {
     PanelTable table_;
     std::optional<PanelProcessorTimes> processors_;
     std::deque<PanelTick> ticks_;
-    std::unordered_map<std::wstring, std::vector<std::pair<SampleTime, float>>>
-        histories_;
+    PanelHistories histories_;
 };
 
 std::mutex g_panelSamplerMutex;  // Guards the next four.
@@ -7275,7 +7338,7 @@ std::wstring PanelSampler::ReadAppName(HANDLE process) {
     return entry->second;
 }
 
-// The command line is searched for one word and never kept.
+// The command line is searched for one switch and never kept.
 bool PanelSampler::IsHeadlessBrowser(const PanelProcess& process) {
     constexpr ULONG kProcessCommandLine = 60;
     if (!process.handle || !queryProcess_ ||
@@ -7292,9 +7355,8 @@ bool PanelSampler::IsHeadlessBrowser(const PanelProcess& process) {
         return false;
     }
     auto* text = reinterpret_cast<const UNICODE_STRING*>(buffer.data());
-    bool headless =
-        std::wstring_view(text->Buffer, text->Length / sizeof(wchar_t))
-            .find(L"-headless") != std::wstring_view::npos;
+    bool headless = PanelSwitchIsHeadless(
+        {text->Buffer, text->Length / sizeof(wchar_t)});
     SecureZeroMemory(buffer.data(), buffer.size());
     return headless;
 }
@@ -7517,13 +7579,10 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     if (total > 0) {
         tick.cpu = std::clamp(
             100.0 - (processors->idle - processors_->idle) * perUnit, 0.0, 100.0);
-        tick.interrupts =
-            std::max(0.0, processors->interrupts - processors_->interrupts) *
-            perUnit;
-        for (PanelApp& app : data.apps) {
-            histories_[app.key].push_back(
-                {at, static_cast<float>(tick.apps[app.key].cpu)});
-        }
+        tick.interrupts = std::clamp(
+            (processors->interrupts - processors_->interrupts) * perUnit, 0.0,
+            tick.cpu);
+        ExtendPanelHistories(histories_, data.apps, tick, at);
         ticks_.push_back(std::move(tick));
         if (ticks_.size() > kPanelMeanTicks) {
             ticks_.pop_front();
@@ -7532,12 +7591,6 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     }
     processors_ = processors;
 
-    std::erase_if(histories_, [at](auto& item) {
-        std::erase_if(item.second, [at](const auto& sample) {
-            return at - sample.first > kPanelHistory;
-        });
-        return item.second.empty();
-    });
     double appMemory = 0;
     for (PanelApp& app : data.apps) {
         appMemory += app.memoryMb;
