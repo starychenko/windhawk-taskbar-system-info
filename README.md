@@ -538,19 +538,14 @@ It does not print every sample.
 
 ## Compatibility
 
-The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
-The widget targets horizontal primary and secondary taskbars. x64 and ARM64
-builds pass; ARM64 hardware has not been checked.
+The mod is built with Windhawk **1.7.3** for Windows 11, including build 26300
+(26H2). The widget targets horizontal primary and secondary taskbars. x64 and
+ARM64 builds pass; ARM64 hardware has not been checked.
 
-Version 1.9.1 restores taskbar discovery on recent updates of Windows 11 build
-26300 (26H2), reported since 26300.10075.
-Placement and editing pass isolated XAML/Win32 tests. The 1.9.0 layout
-preferences have not been checked in live Explorer. The earlier 1.8.1 correction
-build was checked in Explorer on Windows build 26300.9711 with Windhawk
-1.7.3 and one 1920x1200 RDP display: live metrics, Show on all monitors on/off,
-and mod disable/re-enable passed without restarting Explorer. Live secondary
-taskbar creation/removal, top taskbars, mixed-DPI moves, physical unplug/reconnect,
-restart persistence and other Taskbar Styler presets remain unverified.
+Placement and editing pass isolated XAML/Win32 tests. Live secondary taskbar
+creation/removal, top taskbars, mixed-DPI moves, physical unplug/reconnect,
+restart persistence and most Taskbar Styler presets have not been checked in
+Explorer. The [release notes](docs/releases) list what was checked for each version.
 
 LibreHardwareMonitor and Core Temp support is covered by isolated tests with
 sample data. It has not been checked with the running programs.
@@ -686,7 +681,8 @@ expired publications skip the copy and discovery resumes when polling returns.
 Registry write times are checked before and after reading to reject concurrent
 changes. Numeric parsing and displayed decimals do not depend on Explorer's locale.
 
-See [the 1.9.1 release notes](docs/releases/1.9.1.md),
+See [the 1.9.2 release notes](docs/releases/1.9.2.md),
+[the 1.9.1 release notes](docs/releases/1.9.1.md),
 [the 1.9.0 release notes](docs/releases/1.9.0.md),
 [the layout preference verification record](docs/layout-preferences-verification-2026-10-21.md),
 [the refreshed 1.8.1 release notes](docs/releases/1.8.1.md),
