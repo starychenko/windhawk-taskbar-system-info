@@ -325,7 +325,7 @@ def main() -> int:
     assert (
         "[[clang::no_destroy]] std::shared_ptr<const ModSettings>" not in source
     )
-    assert "std::optional<std::list<FrameworkElement::Loaded_revoker>>" in source
+    assert "std::optional<std::list<LoadedRevoker>> g_loadedRevokers" in source
     assert "#elif defined(_M_ARM64)" in source
     assert "0xD503237F" in source
     assert "SendMessageW(window, message" in source

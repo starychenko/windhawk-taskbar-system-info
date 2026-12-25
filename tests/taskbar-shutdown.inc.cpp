@@ -11,11 +11,14 @@ struct Order {
     // d: the taskbar window closes the island and XAML while it is destroyed,
     // p: messages run, g: XAML is gone, m: a late placement message and hotkey,
     // c: a display change and a refresh reach the taskbar window,
-    // 2: only the second of two taskbars goes, e: the thread ends,
-    // n: a new taskbar loads its frame, s: a new taskbar without that event.
+    // q: the taskbar windows go, and a late request reaches them meanwhile,
+    // 1: only the main one of two taskbars goes, 2: only the second one,
+    // e: the thread ends, n: a new taskbar loads its frame, s: a new taskbar
+    // without that event, o: a taskbar of another thread, whose frame waits to
+    // load until this one is gone.
     std::string_view steps;
     // The widget can be on the second taskbar, or on both.
-    bool panel = false, editor = false, onSecond = false, onBoth = false;
+    bool panel = false, editor = false, onSecond = false, onBoth = false, reserve = false;
 };
 constexpr Order kOrders[]{
     {.name = "island, window, XAML, with the panel open", .steps = "iwxp", .panel = true},
@@ -31,12 +34,20 @@ constexpr Order kOrders[]{
     {.name = "the thread, then a taskbar on a new one", .steps = "en", .panel = true},
     {.name = "the thread of two widgets, then a new one", .steps = "en", .panel = true, .onBoth = true},
     {.name = "the thread with the move editor open", .steps = "e", .editor = true},
-    {.name = "window, then a taskbar on the same thread", .steps = "iwpn"},
+    {.name = "window, then a taskbar on the same thread", .steps = "iwpn", .reserve = true},
     {.name = "window, then a taskbar nobody announces", .steps = "iwps"},
     {.name = "only the second of two taskbars", .steps = "2", .onSecond = true},
+    {.name = "only the main one of two taskbars", .steps = "1", .panel = true},
+    {.name = "only the main one of two with widgets", .steps = "1", .onBoth = true},
+    {.name = "the main one, then the second with the widget", .steps = "1iwxp", .onSecond = true},
+    {.name = "a request while the window is destroyed", .steps = "iqp"},
+    {.name = "window, while another thread loads a taskbar", .steps = "o"},
 };
 const Order* order = nullptr;
 std::atomic<char> step{'0'};
+std::atomic<bool> stepsDone{false}, unloaded{false};
+enum Overlap { kNone, kNextStarts, kFrameWaits, kOldIsGone };
+std::atomic<int> overlap{kNone};
 
 [[noreturn]] void Fail(const std::string& what) {
     std::printf("FAIL: taskbar shutdown, %s: %s (step '%c')\n", order->name, what.c_str(), step.load());
@@ -110,7 +121,21 @@ LRESULT CALLBACK TaskbarProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         RunMessages(300);
         CheckXamlIsGone();
     }
+    if (message == WM_NCDESTROY && step == 'q') {
+        // The mod has let go already; another thread found the window before.
+        ApplyOnTaskbarThreadContext request;
+        ApplyOnTaskbarUiThread(&request);
+    }
     return DefWindowProcW(window, message, wParam, lParam);
+}
+// Counts how deep the move editor calls itself.
+int editorDepth = 0, editorDeepest = 0;
+LRESULT CALLBACK EditorDepthProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(window, EditorDepthProc, id);
+    editorDeepest = std::max(editorDeepest, ++editorDepth);
+    auto result = DefSubclassProc(window, message, wParam, lParam);
+    --editorDepth;
+    return result;
 }
 // Runs the constructor hook, which waits for the frame to load.
 void AnnounceFrame(FrameworkElement frame) {
@@ -139,11 +164,19 @@ Taskbar& NewTaskbar(PCWSTR className, bool announced = true) {
     repeater.HorizontalAlignment(HorizontalAlignment::Center);
     Button button;
     button.Width(176);
+    if (order->reserve) {  // The buttons have to make room for the widget.
+        repeater.HorizontalAlignment(HorizontalAlignment::Left);
+        button.Width(600);
+    }
     repeater.Children().Append(button);
     content.root.Children().Append(repeater);
     taskbar.frame = content.frame;
     taskbar.root = content.root;
     if (announced) AnnounceFrame(content.frame);
+    if (overlap == kNextStarts) {
+        overlap = kFrameWaits;
+        while (overlap == kFrameWaits) Sleep(5);
+    }
     content.Attach(taskbar.island, child);
     SetWindowPos(child, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     RunMessages(300);
@@ -160,7 +193,8 @@ bool WidgetWorksOn(Taskbar& taskbar) {
         uint32_t index = 0;
         try {
             return g_widgetHost && taskbar.root.Children().IndexOf(g_widgetHost, index) && g_timer &&
-                   g_notificationWindow == taskbar.window && g_taskbarWindow == taskbar.window;
+                   g_notificationWindow == taskbar.window && g_taskbarWindow == taskbar.window &&
+                   g_hotkeyRegistered && (!order->reserve || g_reservedMargin > 0);
         } catch (...) {
             return false;
         }
@@ -178,6 +212,7 @@ void SetUp() {
     auto settings = PanelTestSettings();
     settings->detailsPanel = order->panel;
     settings->allMonitors = order->onBoth;
+    settings->reserveSpace = order->reserve;
     // Hotkeys are shared by all desktops, so every order has its own.
     auto index = order - kOrders;
     settings->moveHotkey = (index < 12 ? L"Ctrl+Alt+Shift+F" : L"Ctrl+Alt+F") + std::to_wstring(13 + index % 12);
@@ -190,7 +225,7 @@ void SetUp() {
     auto* unused = new Taskbar;  // Its frame never loads.
     unused->frame = Grid{};
     AnnounceFrame(unused->frame);
-    if (order->onSecond || order->onBoth) {
+    if (order->onSecond || order->onBoth || order->steps.contains('1')) {
         auto& second = NewTaskbar(L"Shell_SecondaryTrayWnd");
         if (order->onSecond) {
             Check(InjectWidget(second.frame), "the widget was not added to the second taskbar");
@@ -200,8 +235,11 @@ void SetUp() {
         Check(!order->onBoth || RunMessages(5000, [] { return CopyWindows().size() == 1; }),
               "the second widget was not added");
     }
-    Check(g_widgetHost && g_widgetHost.ActualWidth() > 0 && g_timer && g_hotkeyRegistered &&
-              g_notificationWindow == first.window && g_testHandlers > 0, "the widget was not set up");
+    auto ready = [&] {
+        return g_widgetHost && g_widgetHost.ActualWidth() > 0 && g_timer && g_notificationWindow == first.window;
+    };
+    Check(RunMessages(5000, ready) && g_testHandlers > 0, "the widget was not set up");
+    Check(g_hotkeyRegistered, "the hotkey is in use, perhaps by another run of this test");
     if (order->panel) {
         TogglePanel(*g_widgetPanel);
         RunMessages(300);
@@ -210,8 +248,10 @@ void SetUp() {
     if (order->editor) {
         SendMessageW(g_placementControlWindow, WM_HOTKEY, kMoveHotkeyId, 0);
         Check(g_moveEditorWindow && g_moveEditor && g_moveEditor->sourceHidden, "the move editor did not open");
+        SetWindowSubclass(g_moveEditorWindow, EditorDepthProc, 1, 0);
     }
 }
+void TaskbarThread(std::string_view steps, bool first, bool ends);
 void RunStep() {
     auto& first = *taskbars.front();
     switch (step) {
@@ -220,6 +260,7 @@ void RunStep() {
             break;
         case 'w':
         case 'd':
+        case 'q':
             for (auto* taskbar : taskbars) DestroyWindow(taskbar->window);
             break;
         case 'x':
@@ -240,12 +281,29 @@ void RunStep() {
             SendMessageW(first.window, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080));
             PublishPanelScene({});
             break;
-        case '2':
-            CloseIsland(*taskbars.back());
-            DestroyWindow(taskbars.back()->window);
-            SendMessageW(first.window, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080));
-            Check(WidgetWorksOn(first), "the widget did not move to the taskbar that stays");
+        case '1':
+        case '2': {
+            auto& second = *taskbars.back();
+            auto& gone = step == '1' ? first : second;
+            auto host = g_widgetHost;
+            CloseIsland(gone);
+            DestroyWindow(gone.window);
+            if (step == '2') SendMessageW(first.window, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080));
+            Check(WidgetWorksOn(step == '1' ? second : first), "the widget does not work on the taskbar that stays");
+            Check(step == '2' || !order->onSecond || g_widgetHost == host, "the widget was taken off a taskbar that stays");
             break;
+        }
+        case 'o': {
+            overlap = kNextStarts;
+            std::thread next(TaskbarThread, std::string_view("n"), false, false);
+            while (overlap == kNextStarts) Sleep(5);
+            CloseIsland(first);
+            DestroyWindow(first.window);
+            overlap = kOldIsGone;
+            while (!unloaded) RunMessages(5);
+            next.join();
+            break;
+        }
         case 'n':
         case 's': {
             Check(WidgetWorksOn(NewTaskbar(L"Shell_TrayWnd", step == 'n')),
@@ -255,7 +313,6 @@ void RunStep() {
     }
 }
 
-std::atomic<bool> stepsDone{false}, unloaded{false};
 void TaskbarThread(std::string_view steps, bool first, bool ends) {
     try {
         init_apartment(apartment_type::single_threaded);
@@ -266,7 +323,7 @@ void TaskbarThread(std::string_view steps, bool first, bool ends) {
             RunStep();
         }
         if (ends) return;
-        bool widget = steps.find_first_of("2ns") != steps.npos || steps.ends_with('g');
+        bool widget = std::string_view("12nsgo").contains(steps.back());
         Check(widget || (!g_widget && !g_widgetHost && !g_rootGrid && !g_widgetPanel && !g_geometryCache && !g_timer &&
                          !g_placementControlWindow), "the widget keeps objects of a taskbar that is gone");
         Check(widget || (!g_testHandlers && CopyWindows().empty() && g_pendingCopyCleanup.empty()),
@@ -308,6 +365,7 @@ int Run(int index) {
     Check(!g_widget && !g_widgetHost && !g_rootGrid && !g_widgetPanel && !g_geometryCache && !g_timer &&
               !g_placementControlWindow && !g_moveEditorWindow && !g_moveEditor && !g_notificationWindow &&
               !g_placementRetryWorker, "unloading left something behind");
+    Check(editorDeepest < 10, "the move editor closes itself over and over");
     // Handlers in a XAML that never closed end with the thread they belong to.
     bool closed = order->steps.find('e') == order->steps.npos || order->steps.find('x') != order->steps.npos;
     Check(!closed || !g_testHandlers, "unloading left a XAML handler");
