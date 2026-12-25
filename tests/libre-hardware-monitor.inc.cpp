@@ -655,7 +655,8 @@ void LhmWorkerLifecycle() {
         {"authentication", Answers("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\n\r\n"), L"authentication"},
         {"redirect", Answers("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/\r\n\r\n"), L"302"},
         {"not JSON", Answers(HttpOk("<html></html>")), L"not"},
-        {"no sensors", Answers(HttpOk(LhmDocument({}))), L"administrator"},
+        {"another address", Answers("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h2>Bad Request - Invalid Hostname</h2>"), L"choose 0.0.0.0"},
+        {"no sensors", Answers(HttpOk(LhmDocument({}))), L"PawnIO driver"},
     };
     for (const auto& item : cases) {
         LoopbackServer server(item.script);
@@ -668,6 +669,44 @@ void LhmWorkerLifecycle() {
         double elapsed = stop();
         if (elapsed >= kPromptMilliseconds) std::cerr << item.name << ": stop took " << elapsed << " ms\n";
         Check(elapsed < kPromptMilliseconds, "a stop is prompt in every state");
+        fake::logLines.clear();
+    }
+
+    // The log names the reason for exactly those temperatures that are missing.
+    {
+        const std::string c = std::string(" ") + kDegree + "C", nvidia = "NVIDIA GeForce RTX 4070";
+        auto processor = LhmHardware("CPU", "/amdcpu/0", {LhmSensor("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "58.0" + c)});
+        auto card = [&](int index, const std::string& name) {
+            auto id = "/gpu-nvidia/" + std::to_string(index);
+            return LhmHardware(name, id, {LhmSensor(id + "/temperature/0", "GPU Core", "44.0" + c)});
+        };
+        const wchar_t *noCpu = L"no CPU temperature", *noGpu = L"no GPU temperature", *several = L"several graphics cards match";
+        auto explains = [&](const std::vector<std::string>& hardware, std::initializer_list<const wchar_t*> expected) {
+            LoopbackServer server(Answers(HttpOk(LhmDocument(hardware))));
+            useServer(server.Port());
+            fake::logLines.clear();
+            sample();
+            bool matches = WaitUntil([&] { return logged(L"LibreHardwareMonitor answers") == 1; });
+            for (auto text : {noCpu, noGpu, several})
+                matches = matches && logged(text) == std::count(expected.begin(), expected.end(), text);
+            stop();
+            return matches;
+        };
+        Check(explains({processor, card(0, "Test GPU")}, {}), "nothing is explained when nothing is missing");
+        Check(explains({processor, card(0, nvidia)}, {noGpu}) && logged(L"no GPU temperature for Test GPU, check") == 1,
+              "a missing GPU temperature names the adapter that was looked for");
+        Check(explains({card(0, "Test GPU")}, {noCpu}), "a missing CPU temperature alone is explained alone");
+        Check(explains({card(0, "Test GPU"), card(1, "Test GPU")}, {noCpu, several}), "two equal cards are explained as such");
+        settings.gpuTempSensor = L"no such sensor";
+        Check(explains({processor, card(0, "Test GPU")}, {noGpu}), "a filter without a match is explained");
+        settings.gpuTempSensor.clear();
+        SetMapping({Sensor(1, "CPU")}, {Reading(0, 101, "CPU Package", 72)});
+        Check(explains({card(0, "Test GPU")}, {}) && explains({card(0, "Test GPU"), card(1, "Test GPU")}, {several}),
+              "no advice about a CPU temperature that HWiNFO supplies");
+        SetMapping({Sensor(2, "Test GPU")}, {Reading(0, 102, "GPU Temperature", 55)});
+        Check(explains({processor, card(0, nvidia)}, {}) && explains({processor, card(0, "Test GPU"), card(1, "Test GPU")}, {}),
+              "no advice about a GPU temperature that HWiNFO supplies");
+        fake::mapping.clear();
         fake::logLines.clear();
     }
 
