@@ -139,6 +139,10 @@ def main() -> int:
     for heading, following in [
         ("## Moving and saved positions", "## Placement and spacing"),
         ("## Placement and spacing", "## Metrics and alerts"),
+        ("## Metrics and alerts", "## Temperature providers"),
+        ("## Temperature providers", "## Setting up HWiNFO temperatures"),
+        ("## Setting up HWiNFO temperatures", "## Settings "),
+        ("### Layout and sampling", "## Compatibility"),
     ]:
         assert (
             embedded_readme.split(heading, 1)[1].split(following, 1)[0]
@@ -284,10 +288,21 @@ def main() -> int:
         "Shared Memory Support",
         "Report to Gadget",
         "12 hours",
+        "## Setting up LibreHardwareMonitor temperatures",
+        "Options > Remote Web Server > Run",
+        "## Setting up Core Temp temperatures",
         "## Troubleshooting",
+        "[Cristian Figueiredo dos Santos](https://github.com/eusouocristian)",
     ):
         assert documentation_marker in readme
         assert documentation_marker in repository_readme
+    # Every setting is described under its English name.
+    for item in settings:
+        assert f"| **{item['$name']}** |" in repository_readme, item["$name"]
+    assert "WMI" not in readme
+    assert "Cristian Figueiredo dos Santos (eusouocristian)" in source.split(
+        "// ==WindhawkModReadme==", 1
+    )[0]
     assert "## Settings guide" in readme
     assert "## Settings reference" in repository_readme
 
