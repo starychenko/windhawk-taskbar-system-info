@@ -334,9 +334,18 @@ void CheckPanelHeadings(PanelFixture& fixture, WidgetPanel& p) {
                "an unknown load of the graphics card is shown as a number");
     p.all = false;
 
-    // A cut name can be read in full.
     PublishPanelScene({});
     fixture.Page(p, PanelPage::Memory);
+    PanelCheck(shows(L"Most memory: Studio", L"5.8 GB of 30.4 in use"), "wrong use of memory");
+    {
+        std::lock_guard lock(g_metricsMutex);
+        g_publishedMetrics.back().snapshot.ramAvailable = false;
+    }
+    ChangePanelData([](PanelData&) {});
+    PanelCheck(shows(L"Most memory: Studio", L"5.8 GB"), "an unknown use of memory is shown as a number");
+
+    // A cut name can be read in full.
+    PublishPanelScene({});
     const std::wstring name = L"An example of a product whose name is much longer than its row";
     ChangePanelData([&](PanelData& d) { d.apps[0].name = name; });
     p.leaderAt = {};

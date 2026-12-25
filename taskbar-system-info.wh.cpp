@@ -15743,7 +15743,10 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
             across();
         } else if (app) {
             top.heading = t(kPanelTopMemory, {PanelAppName(t, *app)});
-            top.summary = t(kPanelMemoryShare, {t.Memory(app->memoryMb), used});
+            auto memory = t.Memory(app->memoryMb);
+            top.summary = now.ramAvailable
+                              ? t(kPanelMemoryShare, {memory, used})
+                              : memory;
         } else {
             top.heading = t(kPanelMemory);
             top.summary =
