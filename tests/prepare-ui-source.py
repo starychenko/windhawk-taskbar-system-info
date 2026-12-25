@@ -22,6 +22,28 @@ inject(
     "if (g_borderRevokeTestHook) g_borderRevokeTestHook(property);\n"
     "            host.UnregisterPropertyChangedCallback(property, *token);",
 )
+# Every handler of the main widget is counted for as long as XAML keeps it.
+inject(
+    "struct WidgetBorderSubscriptions {",
+    "std::atomic<int> g_testHandlers{0};\n"
+    "struct TestHandler {\n"
+    "    TestHandler() { ++g_testHandlers; }\n"
+    "    TestHandler(TestHandler const&) { ++g_testHandlers; }\n"
+    "    ~TestHandler() { --g_testHandlers; }\n"
+    "};\n"
+    "struct WidgetBorderSubscriptions {",
+)
+for handler in (
+    "auto changed = [](DependencyObject const& sender,",
+    "g_timer.Tick([](IInspectable const&",
+    "auto sizeChanged = [](auto const&",
+    "root.LayoutUpdated([](auto const&",
+    "g_widget.ActualThemeChanged(\n        [](auto const&",
+    "[revoker](IInspectable const& sender,",
+):
+    captures = handler[handler.index("[") + 1 : handler.index("]")]
+    counted = ", ".join(filter(None, (captures, "counted = TestHandler{}")))
+    inject(handler, handler.replace(f"[{captures}]", f"[{counted}]"))
 inject(
     "FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {",
     "FrameworkElement (*g_testFindTaskbarFrame)(HWND) = nullptr;\n"

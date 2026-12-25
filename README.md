@@ -667,6 +667,10 @@ The panel's window is kept off the screen and Task Manager is not started.
 instead, checks that the shown rows add up to the shown totals, and saves
 pictures to that folder.
 
+The test also closes a stand-in taskbar, its XAML and its thread in 16 orders,
+each in a process of its own. The widget must let go in all of them, come back on
+a new taskbar and leave nothing when the mod is unloaded.
+
 These isolated checks do not inject Explorer, change desktop DPI or prove a
 physical move between monitors with different taskbar heights.
 

@@ -570,6 +570,7 @@ void CheckDeepTaskbarButton(
 
 #include "details-panel-ui.inc.cpp"
 #include "details-panel-live.inc.cpp"
+#include "taskbar-shutdown.inc.cpp"
 
 int wmain(int argc, wchar_t** argv) {
     // An opened panel activates its window, so this must not run where a person
@@ -582,13 +583,14 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     std::wcout << std::unitbuf;
+    if (argc == 3 && !wcscmp(argv[1], L"--shutdown")) return shutdownTest::Run(_wtoi(argv[2]));
     bool live = argc == 3 && !wcscmp(argv[2], L"--live-panel");
     if (argc != 2 && !live) return 2;
     init_apartment(apartment_type::single_threaded);
     Windows::UI::Xaml::Hosting::WindowsXamlManager manager{nullptr};
     Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island{nullptr};
     HWND window = nullptr;
-    int result = 0;
+    int result = live || shutdownTest::RunAll() ? 0 : 1;
     try {
         manager = Windows::UI::Xaml::Hosting::WindowsXamlManager::InitializeForCurrentThread();
         CheckTaskbarFrameDiscovery();
