@@ -970,6 +970,38 @@ void SharedMemoryCopyBudget() {
     fake::mapping.clear(); g_hwInfoSharedMemoryCache = {};
 }
 
+// Memory running out in the middle of a read must leave nothing held: HWiNFO
+// itself waits for its mutex.
+void HwInfoReadersReleaseOnFailure() {
+    auto failsAndReleases = [](size_t limit, auto read) {
+        Check(fake::held == 0, "nothing is held before the read");
+        testThread = false; largestAllocation = limit;
+        bool failed = false;
+        try { read(); } catch (const std::bad_alloc&) { failed = true; }
+        testThread = true; largestAllocation = SIZE_MAX;
+        return failed && fake::held == 0;
+    };
+    SetMapping(std::vector<HwInfoSensorPrefix>(1000, Sensor(1, "CPU")),
+               std::vector<HwInfoReadingPrefix>(1000, Reading(0, 101, "CPU Package", 72)));
+    g_hwInfoSharedMemoryCache = {};
+    Check(failsAndReleases(100000, [] { SharedSnapshot(); }), "a failed table copy releases the HWiNFO mutex, view and handles");
+    Check(SharedSnapshot().cpuTemp == 72, "the next read works");
+    fake::mapping.clear(); g_hwInfoSharedMemoryCache = {};
+
+    fake::registry = {{L"Sensor0", L"CPU"}, {L"Label0", L"CPU Package"}, {L"ValueRaw0", L"71"}, {L"Value0", L"71 \u00B0C"}};
+    fake::TouchRegistry();
+    g_hwInfoGadgetRegistryCache = {};
+    auto readRegistry = [] {
+        MetricsSnapshot snapshot;
+        HwInfoTemperatureDiagnostics diagnostics;
+        ReadHwInfoGadgetRegistry(snapshot, ModSettings{}, std::nullopt, diagnostics);
+        return snapshot.cpuTemp;
+    };
+    Check(failsAndReleases(0, readRegistry), "a failed Gadget read closes the key");
+    Check(readRegistry() == 71, "the next Gadget read works");
+    fake::registry.clear(); g_hwInfoGadgetRegistryCache = {};
+}
+
 GpuAdapterInfo TestAdapter() {
     return {L"Test GPU", L"0x00000000_0x00000042", {0x42, 0},
             4ull * 1024 * 1024 * 1024, 8ull * 1024 * 1024 * 1024, false};
@@ -1437,6 +1469,12 @@ void NativeTemperatureRecovery() {
           "native open must recover with the same cached adapter identity");
 
     ResetNativeTemperature();
+    testThread = false; largestAllocation = 0;
+    bool enumerationFailed = false;
+    int closesBefore = kmtCloses;
+    try { GetLiveD3dkmtAdapterInfo(L""); } catch (const std::bad_alloc&) { enumerationFailed = true; }
+    testThread = true; largestAllocation = SIZE_MAX;
+    Check(enumerationFailed && kmtCloses == closesBefore + 1, "adapters are closed when their description does not fit in memory");
     kmtEmptyHandle = true;
     Check(!NativeTemperatureSnapshot().gpuTemp && kmtQueries == 0 &&
               g_cachedGpuAdapterResolved,
@@ -1751,6 +1789,8 @@ int main() {
         std::cout << "PASS: production HWiNFO mapping and registry cache reordering\n";
         SharedMemoryCopyBudget();
         std::cout << "PASS: stale Shared Memory skips table copies, scan scheduling and mutex-free race/recovery\n";
+        HwInfoReadersReleaseOnFailure();
+        std::cout << "PASS: HWiNFO readers release everything when memory runs out\n";
         RegistryFreshness();
         std::cout << "PASS: Registry wall/monotonic freshness, Automatic fallback, recovery and concurrent writer\n";
         NativeRegistryPublication();

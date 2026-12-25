@@ -145,7 +145,14 @@ inline HANDLE OpenMapping(DWORD, BOOL, LPCWSTR name) {
     if (it == namedMappings.end()) return nullptr;
     return &it->second;
 }
-inline HANDLE OpenMutex(DWORD, BOOL, LPCWSTR) { return mutexAvailable ? mutexHandle : nullptr; }
+// What production code holds right now: views, the HWiNFO mutex and its handle,
+// and the HWiNFO registry key.
+inline std::atomic<int> held{0};
+inline HANDLE OpenMutex(DWORD, BOOL, LPCWSTR) {
+    if (!mutexAvailable) return nullptr;
+    ++held;
+    return mutexHandle;
+}
 // Placement retries: waits on this event expire at once and are recorded next
 // to the delays announced in the log.
 inline HANDLE instantEvent = nullptr;
@@ -175,10 +182,13 @@ inline DWORD Wait(HANDLE handle, DWORD timeout) {
         retryWaits.push_back(timeout);
         return WAIT_TIMEOUT;
     }
-    return handle == mutexHandle ? (mutexTimeout ? WAIT_TIMEOUT : WAIT_OBJECT_0)
-                                 : WaitForSingleObject(handle, timeout);
+    if (handle != mutexHandle) return WaitForSingleObject(handle, timeout);
+    if (mutexTimeout) return WAIT_TIMEOUT;
+    ++held;
+    return WAIT_OBJECT_0;
 }
 inline LPVOID Map(HANDLE handle, DWORD, DWORD, DWORD, SIZE_T) {
+    ++held;
     if (auto* bytes = NamedMapping(handle)) return bytes->data();
     return mapping.data() + mappingOffset;
 }
@@ -199,18 +209,24 @@ inline SIZE_T VirtualMemory(LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZ
     }
     return VirtualQuery(address, info, size);
 }
-inline BOOL Unmap(LPCVOID) { return TRUE; }
-inline BOOL Release(HANDLE) { return TRUE; }
+inline BOOL Unmap(LPCVOID) { --held; return TRUE; }
+inline BOOL Release(HANDLE) { --held; return TRUE; }
 inline BOOL CloseHandleChecked(HANDLE handle) {
+    if (handle == mutexHandle) --held;
     return handle == mappingHandle || handle == mutexHandle || NamedMapping(handle)
                ? TRUE : CloseHandle(handle);
 }
 inline LSTATUS OpenRegistry(HKEY, LPCWSTR, DWORD, REGSAM access, PHKEY key) {
     if (nativeRegistrySource) return RegOpenKeyExW(nativeRegistrySource, L"", 0, access, key);
     *key = registryKey;
+    ++held;
     return ERROR_SUCCESS;
 }
-inline LSTATUS CloseRegistry(HKEY key) { return key == registryKey ? ERROR_SUCCESS : RegCloseKey(key); }
+inline LSTATUS CloseRegistry(HKEY key) {
+    if (key != registryKey) return RegCloseKey(key);
+    --held;
+    return ERROR_SUCCESS;
+}
 inline LSTATUS RegistryInfo(HKEY key, LPWSTR cls, LPDWORD clsLength, LPDWORD reserved,
                            LPDWORD subkeys, LPDWORD maxSubkey, LPDWORD maxClass,
                            LPDWORD values, LPDWORD maxName, LPDWORD maxValue,

@@ -719,6 +719,37 @@ void LhmWorkerLifecycle() {
               LhmRetryDelay(5) == std::chrono::seconds(30) && LhmRetryDelay(1000) == std::chrono::seconds(30),
           "the pause doubles up to half a minute");
 
+    // The real metrics thread without memory for its own work: samples pause,
+    // Explorer lives on, and samples return with the memory.
+    {
+        SetMapping({Sensor(1, "CPU"), Sensor(2, "Test GPU")}, {Reading(0, 101, "CPU Package", 72), Reading(1, 102, "GPU Temperature", 55)});
+        fake::logLines.clear();
+        auto published = [] {
+            MetricsSnapshot latest; uint64_t sequence = 0; std::vector<MetricsSnapshot> samples;
+            GetMetricsSince(0, latest, sequence, samples);
+            return samples;
+        };
+        Check(StartMetricsWorker(), "the metrics thread starts");
+        Check(WaitUntil([&] { return !published().empty(); }), "samples arrive");
+        largestAllocation = 0;
+        WakeMetricsWorker();
+        Sleep(1500);
+        auto during = published().size();
+        Sleep(2500);
+        Check(published().size() == during, "without memory no sample is published");
+        Check(logged(L"sample skipped") == 1, "skipped samples are logged once");
+        largestAllocation = SIZE_MAX;
+        Check(WaitUntil([&] { auto now = published(); return now.size() > during && now.back().cpuTemp == 72; }), "samples return with the memory");
+        largestAllocation = 0;
+        Sleep(1200);
+        auto unload = SampleTime::clock::now();
+        StopMetricsWorker();
+        Check(Milliseconds(unload) < kPromptMilliseconds && fake::held == 0, "unloading works without memory and leaves nothing held");
+        largestAllocation = SIZE_MAX;
+        fake::mapping.clear();
+        CacheAdapter();
+    }
+
     // The real metrics thread next to a server that never answers: samples keep
     // their one-second rhythm and the module can be unloaded in the middle.
     {

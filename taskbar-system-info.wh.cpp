@@ -1954,37 +1954,53 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
         g_hwInfoSharedMemoryCache.gpuAdapter = std::move(gpuAdapter);
     }
 
-    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE,
+    // HWiNFO waits for this mutex, so it must also be released when copying the
+    // tables throws.
+    struct Access {
+        HANDLE mapping = nullptr;
+        HANDLE mutex = nullptr;
+        bool mutexOwned = false;
+        void* view = nullptr;
+        ~Access() { Close(); }
+        void Close() {
+            if (view) {
+                UnmapViewOfFile(view);
+            }
+            if (mutexOwned) {
+                ReleaseMutex(mutex);
+            }
+            if (mutex) {
+                CloseHandle(mutex);
+            }
+            if (mapping) {
+                CloseHandle(mapping);
+            }
+            mapping = mutex = nullptr;
+            mutexOwned = false;
+            view = nullptr;
+        }
+    } access;
+    access.mapping = OpenFileMappingW(FILE_MAP_READ, FALSE,
                                       L"Global\\HWiNFO_SENS_SM2");
-    if (!mapping) {
+    if (!access.mapping) {
         return;
     }
 
-    HANDLE mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
+    access.mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
                               L"Global\\HWiNFO_SM2_MUTEX");
-    bool mutexOwned = false;
-    if (mutex) {
-        DWORD waitResult = WaitForSingleObject(mutex, 50);
-        if (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_ABANDONED) {
-            mutexOwned = true;
-        } else {
-            CloseHandle(mutex);
-            CloseHandle(mapping);
+    if (access.mutex) {
+        DWORD waitResult = WaitForSingleObject(access.mutex, 50);
+        if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_ABANDONED) {
             return;
         }
+        access.mutexOwned = true;
     }
 
-    void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    if (!view) {
-        if (mutexOwned) {
-            ReleaseMutex(mutex);
-        }
-        if (mutex) {
-            CloseHandle(mutex);
-        }
-        CloseHandle(mapping);
+    access.view = MapViewOfFile(access.mapping, FILE_MAP_READ, 0, 0, 0);
+    if (!access.view) {
         return;
     }
+    const void* view = access.view;
 
     std::vector<HwInfoSensorPrefix> sensors;
     std::vector<HwInfoReadingPrefix> readings;
@@ -2095,7 +2111,7 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
                     fullScanCopied = true;
                 }
 
-                if (!mutexOwned) {
+                if (!access.mutexOwned) {
                     HwInfoHeader verificationHeader{};
                     std::memcpy(&verificationHeader, view,
                                 sizeof(verificationHeader));
@@ -2128,14 +2144,7 @@ void ReadHwInfoSharedMemory(MetricsSnapshot& snapshot,
         }
     }
 
-    UnmapViewOfFile(view);
-    if (mutexOwned) {
-        ReleaseMutex(mutex);
-    }
-    if (mutex) {
-        CloseHandle(mutex);
-    }
-    CloseHandle(mapping);
+    access.Close();
 
     unixSeconds = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2579,6 +2588,9 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
         g_hwInfoGadgetRegistryCache.nextFullScan = now + kHwInfoUnavailableRetryInterval;
         return;
     }
+    // Close the key even if building one of the strings throws.
+    std::unique_ptr<std::remove_pointer_t<HKEY>, decltype(&RegCloseKey)> owner(
+        key, RegCloseKey);
     // Registry has no polling heartbeat: unchanged values may not be rewritten.
     // Bound the last key write's age so retained values cannot stay live forever.
     auto written = ReadRegistryWriteTime(key);
@@ -2586,7 +2598,6 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
     GetSystemTimeAsFileTime(&wallNow);
     if (!written || !HwInfoRegistryPublicationIsFresh(
             *written, FileTimeValue(wallNow), now, g_hwInfoGadgetRegistryCache)) {
-        RegCloseKey(key);
         return;
     }
     MetricsSnapshot candidate = snapshot;
@@ -2594,7 +2605,7 @@ void ReadHwInfoGadgetRegistry(MetricsSnapshot& snapshot,
     ReadHwInfoGadgetRegistryValues(key, candidate, settings, gpuAdapterName,
                                     candidateDiagnostics, now);
     auto verifiedWrite = ReadRegistryWriteTime(key);
-    RegCloseKey(key);
+    owner.reset();
     GetSystemTimeAsFileTime(&wallNow);
     // A concurrent writer can reorder Sensor/Label/Value entries while we read.
     // Discard that attempt and leave any previously supplied SM values intact.
@@ -4271,9 +4282,23 @@ std::optional<GpuAdapterInfo> GetLiveD3dkmtAdapterInfo(
         return std::nullopt;
     }
 
-    std::optional<GpuAdapterInfo> selected;
     ULONG adapterCount = std::min<ULONG>(enumeration.NumAdapters,
                                          std::size(adapters));
+    // Close the adapters even if building a description throws.
+    struct AdapterGuard {
+        const D3DKMT_ADAPTERINFO* adapters;
+        ULONG count;
+        ~AdapterGuard() {
+            for (ULONG index = 0; index < count; index++) {
+                if (adapters[index].hAdapter) {
+                    D3DKMT_CLOSEADAPTER closeAdapter{adapters[index].hAdapter};
+                    g_d3dkmtCloseAdapter(&closeAdapter);
+                }
+            }
+        }
+    } guard{adapters, adapterCount};
+
+    std::optional<GpuAdapterInfo> selected;
     for (ULONG index = 0; index < adapterCount; index++) {
         const auto& adapter = adapters[index];
 
@@ -4335,13 +4360,6 @@ std::optional<GpuAdapterInfo> GetLiveD3dkmtAdapterInfo(
              candidate.sharedSystemMemory > selected->sharedSystemMemory);
         if (matchesFilter && betterCandidate) {
             selected = std::move(candidate);
-        }
-    }
-
-    for (ULONG index = 0; index < adapterCount; index++) {
-        if (adapters[index].hAdapter) {
-            D3DKMT_CLOSEADAPTER closeAdapter{adapters[index].hAdapter};
-            g_d3dkmtCloseAdapter(&closeAdapter);
         }
     }
 
@@ -5342,9 +5360,26 @@ SampleTime AdvanceSampleDeadline(SampleTime previous,
 }
 
 void MetricsWorkerProc() {
-    ReadCpuUsage();
-    EnsureCpuPdhQuery(*CurrentSettings());
-    EnsurePdhQuery();
+    // An exception that left this thread would end Explorer. The interrupted
+    // step is skipped and the next one starts from the usual state.
+    bool failureLogged = false;
+    auto guarded = [&failureLogged](auto step) {
+        try {
+            step();
+            failureLogged = false;
+        } catch (...) {
+            if (!failureLogged) {
+                Wh_Log(L"Metrics sample skipped on an error, for example for "
+                       L"lack of memory");
+                failureLogged = true;
+            }
+        }
+    };
+    guarded([] {
+        ReadCpuUsage();
+        EnsureCpuPdhQuery(*CurrentSettings());
+        EnsurePdhQuery();
+    });
 
     auto nextSample = std::chrono::steady_clock::now() +
                       std::chrono::milliseconds(250);
@@ -5371,13 +5406,15 @@ void MetricsWorkerProc() {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         } else if (waitResult == WAIT_OBJECT_0) {
             settings = CurrentSettings();
-            ReadCpuUsage();
-            InvalidateGpuAdapterCache();
-            g_gpuTemperatureRetry = {};
-            g_nextCpuPdhCounterRetry = {};
-            RetireLhmWorker();
-            EnsureCpuPdhQuery(*settings);
-            EnsurePdhQuery();
+            guarded([&] {
+                ReadCpuUsage();
+                InvalidateGpuAdapterCache();
+                g_gpuTemperatureRetry = {};
+                g_nextCpuPdhCounterRetry = {};
+                RetireLhmWorker();
+                EnsureCpuPdhQuery(*settings);
+                EnsurePdhQuery();
+            });
             // No near-zero settings-change sample. The next measurement gets
             // a complete interval, while the UI may re-render the last sample.
             nextSample = std::chrono::steady_clock::now() +
@@ -5388,18 +5425,20 @@ void MetricsWorkerProc() {
         }
 
         settings = CurrentSettings();
-        auto snapshot = CollectMetrics(*settings);
-        if (!providersLogged ||
-            snapshot.cpuTempProvider != lastCpuProvider ||
-            snapshot.gpuTempProvider != lastGpuProvider) {
-            Wh_Log(L"Temperature providers: CPU=%s, GPU=%s",
-                   TemperatureProviderName(snapshot.cpuTempProvider),
-                   TemperatureProviderName(snapshot.gpuTempProvider));
-            lastCpuProvider = snapshot.cpuTempProvider;
-            lastGpuProvider = snapshot.gpuTempProvider;
-            providersLogged = true;
-        }
-        PublishMetrics(std::move(snapshot));
+        guarded([&] {
+            auto snapshot = CollectMetrics(*settings);
+            if (!providersLogged ||
+                snapshot.cpuTempProvider != lastCpuProvider ||
+                snapshot.gpuTempProvider != lastGpuProvider) {
+                Wh_Log(L"Temperature providers: CPU=%s, GPU=%s",
+                       TemperatureProviderName(snapshot.cpuTempProvider),
+                       TemperatureProviderName(snapshot.gpuTempProvider));
+                lastCpuProvider = snapshot.cpuTempProvider;
+                lastGpuProvider = snapshot.gpuTempProvider;
+                providersLogged = true;
+            }
+            PublishMetrics(std::move(snapshot));
+        });
         nextSample = AdvanceSampleDeadline(
             nextSample, std::chrono::steady_clock::now(),
             std::chrono::seconds(settings->updateInterval));
