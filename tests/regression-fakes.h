@@ -10,9 +10,11 @@
 #include <pdhmsg.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <cstdarg>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <windhawk_api.h>
@@ -126,7 +128,30 @@ inline HANDLE OpenMapping(DWORD, BOOL, LPCWSTR) {
     return mapping.empty() ? nullptr : mappingHandle;
 }
 inline HANDLE OpenMutex(DWORD, BOOL, LPCWSTR) { return mutexAvailable ? mutexHandle : nullptr; }
+// Placement retries: waits on this event expire at once and are recorded next
+// to the delays announced in the log.
+inline HANDLE instantEvent = nullptr;
+inline std::mutex retryMutex;
+inline std::vector<DWORD> retryWaits;
+inline std::vector<DWORD> announcedRetries;
+inline void Log(PCWSTR message, ...) {
+    constexpr PCWSTR prefix = L"Taskbar placement failed; retrying in ";
+    wchar_t text[1024]{};
+    va_list arguments;
+    va_start(arguments, message);
+    _vsnwprintf(text, std::size(text) - 1, message, arguments);
+    va_end(arguments);
+    if (wcsncmp(text, prefix, wcslen(prefix)) == 0) {
+        std::lock_guard lock(retryMutex);
+        announcedRetries.push_back(wcstoul(text + wcslen(prefix), nullptr, 10));
+    }
+}
 inline DWORD Wait(HANDLE handle, DWORD timeout) {
+    if (handle && handle == instantEvent) {
+        std::lock_guard lock(retryMutex);
+        retryWaits.push_back(timeout);
+        return WAIT_TIMEOUT;
+    }
     return handle == mutexHandle ? (mutexTimeout ? WAIT_TIMEOUT : WAIT_OBJECT_0)
                                  : WaitForSingleObject(handle, timeout);
 }
@@ -229,6 +254,7 @@ inline BOOL SetLocalString(PCWSTR key, PCWSTR value) {
 #define RegQueryInfoKeyW fake::RegistryInfo
 #define RegEnumValueW fake::EnumRegistry
 
+#define Wh_Log fake::Log
 #define Wh_GetStringValue fake::GetLocalString
 #define Wh_SetStringValue fake::SetLocalString
 

@@ -965,6 +965,8 @@ bool g_refreshInProgress = false;
 std::mutex g_placementRetryWorkerMutex;
 std::atomic<bool> g_stopPlacementRetryWorker{false};
 std::atomic<bool> g_placementRetryWorkerRunning{false};
+// Seconds the worker waits after a failed attempt; 0 while it is not running.
+std::atomic<uint32_t> g_placementRetryWorkerSeconds{0};
 HANDLE g_placementRetryWakeEvent = nullptr;
 [[clang::no_destroy]] std::optional<std::thread> g_placementRetryWorker;
 
@@ -8356,6 +8358,11 @@ uint32_t SchedulePlacementRetry(HWND targetWindow) {
 
 void RecordPlacementFailure(HWND targetWindow) {
     uint32_t retrySeconds = SchedulePlacementRetry(targetWindow);
+    // The backoff applies to the UI timer. The startup worker keeps its own
+    // interval, so announce whichever attempt comes first.
+    if (uint32_t workerSeconds = g_placementRetryWorkerSeconds) {
+        retrySeconds = std::min(retrySeconds, workerSeconds);
+    }
     Wh_Log(L"Taskbar placement failed; retrying in %u seconds", retrySeconds);
 }
 
@@ -10249,11 +10256,12 @@ void StartPlacementRetryWorker() {
                     !g_placementApplyPending) {
                     break;
                 }
+                bool slowBackoff =
+                    fastAttempts >= kMaximumFastStartupRetryAttempts;
+                g_placementRetryWorkerSeconds = slowBackoff ? 30 : 1;
                 if (ApplyOnTaskbarThread()) {
                     break;
                 }
-                bool slowBackoff =
-                    fastAttempts >= kMaximumFastStartupRetryAttempts;
                 if (slowBackoff && !slowBackoffLogged) {
                     Wh_Log(L"Taskbar placement is still unavailable; retrying "
                            L"every 30 seconds");
@@ -10272,6 +10280,7 @@ void StartPlacementRetryWorker() {
                     fastAttempts++;
                 }
             }
+            g_placementRetryWorkerSeconds = 0;
             g_placementRetryWorkerRunning = false;
         });
     } catch (...) {
