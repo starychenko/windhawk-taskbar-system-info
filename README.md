@@ -771,7 +771,9 @@ expired publications skip the copy and discovery resumes when polling returns.
 Registry write times are checked before and after reading to reject concurrent
 changes. Numeric parsing and displayed decimals do not depend on Explorer's locale.
 
-See [the 1.9.2 release notes](docs/releases/1.9.2.md),
+See [the 1.11.0 release notes](docs/releases/1.11.0.md),
+[the 1.10.0 release notes](docs/releases/1.10.0.md),
+[the 1.9.2 release notes](docs/releases/1.9.2.md),
 [the 1.9.1 release notes](docs/releases/1.9.1.md),
 [the 1.9.0 release notes](docs/releases/1.9.0.md),
 [the layout preference verification record](docs/layout-preferences-verification-2026-10-21.md),
