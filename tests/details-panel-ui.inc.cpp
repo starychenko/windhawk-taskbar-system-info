@@ -74,6 +74,8 @@ void PublishPanelScene(const PanelScene& scene) {
     windows.key = L"win:system";
     windows.isWindows = true;
     windows.iconSource = icon(L"control.exe");
+    windows.parts = {{L"System", 1, .4, .1}, {L"Client Server Runtime Process", 2, .2, 9},
+                     {L"Example Service", 1, .1, 798.9}};
     app(L"File Search", 1, 1, scene.hot ? 1.3 : .4, 889, 0, 0.0).iconSource = icon(L"charmap.exe");
     app(L"Mouse Options+", 6, 2, .3, 191, 0, 50.0);
     app(L"Cloud Drive", 2, 2, .1, 59, 0, 0.0);
@@ -91,7 +93,10 @@ void PublishPanelScene(const PanelScene& scene) {
     sample.capturedAt = now;
     sample.cpuAvailable = sample.gpuAvailable = sample.ramAvailable = sample.vramAvailable =
         sample.netAvailable = true;
-    sample.cpu = scene.hot ? 92 : 14.1; sample.gpu = scene.hot ? 64 : .1;
+    data->cpu = data->finishedCpu + data->interruptsCpu;
+    for (auto& item : data->apps) data->cpu += item.cpu;
+    data->gpu = scene.hot ? 64 : .1;
+    sample.cpu = data->cpu; sample.gpu = data->gpu;
     sample.ram = 47.5; sample.ramUsedGb = 30.4; sample.ramTotalGb = 63.9;
     sample.vram = 8.4; sample.vramUsedGb = 2.0; sample.vramTotalGb = 23.9;
     sample.netDownBytes = 22 * 1024; sample.netUpBytes = 87 * 1024;
@@ -125,9 +130,25 @@ void ChangePanelData(Change change) {
     panelTest::data = next;
 }
 
+std::shared_ptr<ModSettings> PanelTestSettings() {
+    auto settings = std::make_shared<ModSettings>();
+    settings->fontFamily = L"Segoe UI Variable Text";
+    settings->graphColor = kDefaultGraphColor;
+    settings->warningColor = kDefaultWarningColor;
+    settings->criticalColor = kDefaultCriticalColor;
+    return settings;
+}
+
 struct PanelFixture {
-    Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island{nullptr};
     Grid frame, root;
+    void Attach(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island, HWND child) {
+        root.Name(L"RootGrid");
+        root.RequestedTheme(ElementTheme::Dark);
+        root.Background(SolidColorBrush(Color{255, 28, 28, 30}));
+        frame.Children().Append(root);
+        island.Content(frame);
+        SetWindowPos(child, nullptr, 0, 0, 1200, 48, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     void Wait(int milliseconds) {
         auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         while (std::chrono::steady_clock::now() < end) {
@@ -178,6 +199,14 @@ struct PanelFixture {
         return nullptr;
     }
     std::wstring Text(WidgetPanel& p, PCWSTR name) { return std::wstring(PanelPart(p, name).Text()); }
+    void Save(WidgetPanel& p, const std::wstring& folder, const std::wstring& file) {
+        // Acrylic cannot be rendered to a bitmap; its fallback color can.
+        auto presenter = VisualTreeHelper::GetParent(p.content).as<ContentPresenter>();
+        auto material = p.content.Resources().Lookup(box_value(L"Material")).as<AcrylicBrush>();
+        presenter.Background(SolidColorBrush(material.FallbackColor()));
+        Wait(50);
+        SaveImage(presenter, folder, file.c_str());
+    }
 };
 
 struct PanelLoadCounts { DWORD handles = 0; int threads = 0; };
@@ -251,19 +280,9 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
     PanelCheck(cloak, "the popup cannot be kept off the screen");
     HWND foreground = GetForegroundWindow();
     PanelFixture fixture;
-    fixture.island = island;
+    fixture.Attach(island, child);
     auto& root = fixture.root;
-    root.Name(L"RootGrid");
-    root.RequestedTheme(ElementTheme::Dark);
-    root.Background(SolidColorBrush(Color{255, 28, 28, 30}));
-    fixture.frame.Children().Append(root);
-    island.Content(fixture.frame);
-    SetWindowPos(child, nullptr, 0, 0, 1200, 48, SWP_NOZORDER | SWP_NOACTIVATE);
-    auto settings = std::make_shared<ModSettings>();
-    settings->fontFamily = L"Segoe UI Variable Text";
-    settings->graphColor = kDefaultGraphColor;
-    settings->warningColor = kDefaultWarningColor;
-    settings->criticalColor = kDefaultCriticalColor;
+    auto settings = PanelTestSettings();
     auto apply = [&](auto change) {
         settings = std::make_shared<ModSettings>(*settings);
         change(*settings);
@@ -312,7 +331,9 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                    PanelPart<XamlPath>(*p, L"Loading").Visibility() == Visibility::Visible,
                "the first second is not shown honestly");
     PublishPanelScene({});
-    PanelCheck(fixture.Until([&] { return p->shown.size() == 7; }), "the apps did not appear");
+    fixture.Until([&] { return !p->open || p->shown.size() == 7; });
+    PanelCheck(p->open, "it closed by itself, for example because another window was activated");
+    PanelCheck(p->shown.size() == 7, "the apps did not appear");
     CheckPanelTexts(fixture, *p);
     PanelCheck(fixture.Until([&] { return p->icons.size() == 4 && !p->iconJob; }) &&
                    p->rows[0]->icon.Source() && !p->rows[1]->icon.Source() &&
@@ -511,19 +532,21 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                 PCWSTR name;
                 PanelScene scene;
                 PanelPage page = PanelPage::Cpu;
-                bool expand = false, all = false, contrast = false;
+                PCWSTR expand = nullptr;
+                bool all = false, contrast = false;
                 double height = kPanelHeight;
                 double memory = 0;
             } states[] = {{L"1-normal", {}},
-                          {L"2-expanded", {}, PanelPage::Cpu, true},
+                          {L"2-expanded", {}, PanelPage::Cpu, L"Studio"},
                           {L"3-memory", {}, PanelPage::Memory},
                           {L"4-disk", {}, PanelPage::Disk},
                           {L"5-hot", {60, true}},
                           {L"6-just-opened", {6}},
                           {L"7-gpu-warm", {60, true}, PanelPage::Gpu},
-                          {L"8-no-sensor-all", {60, false, false}, PanelPage::Cpu, false, true},
-                          {L"9-low-screen", {}, PanelPage::Memory, false, false, false, 430, 92},
-                          {L"10-contrast", {60, true}, PanelPage::Cpu, true, false, true, kPanelHeight, 84}};
+                          {L"8-no-sensor-all", {60, false, false}, PanelPage::Cpu, nullptr, true},
+                          {L"9-low-screen", {}, PanelPage::Memory, nullptr, false, false, 430, 92},
+                          {L"10-contrast", {60, true}, PanelPage::Cpu, L"Studio", false, true, kPanelHeight, 84},
+                          {L"11-windows", {}, PanelPage::Cpu, L"win:system"}};
             for (const auto& state : states) {
                 panelTest::contrast = state.contrast;
                 PublishPanelScene(state.scene);
@@ -537,7 +560,7 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                 p->height = state.height;
                 SizePanel(*p);
                 fixture.Page(*p, state.page);
-                if (state.expand) ClickPanelRow(*p, L"Studio");
+                if (state.expand) ClickPanelRow(*p, state.expand);
                 if (state.all) ClickPanelRow(*p, kPanelRestKey);
                 fixture.Until([&] { return p->icons.size() >= 3 && !p->iconJob; }, 2000);
                 UpdatePanel(*p);
@@ -545,20 +568,18 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
                 for (PCWSTR name : {L"Heading", L"Summary", L"Hardware", L"Peak", L"TotalLegend",
                                     L"SecondColumn", L"MainColumn"})
                     PanelCheck(!PanelPart(*p, name).IsTextTrimmed(), "a caption does not fit");
+                if (state.expand) {
+                    auto cells = fixture.Row(*p, state.expand).Content().as<Grid>().Children();
+                    PanelCheck(!cells.GetAt(1).as<TextBlock>().IsTextTrimmed(), "the name of an open app does not fit");
+                }
                 for (auto& view : p->resources) {
                     auto pill = view.alarm.Visibility() == Visibility::Visible;
                     double side = pill ? view.alarm.ActualWidth() : view.side.ActualWidth();
                     PanelCheck(view.value.ActualWidth() + side <= 142 && !view.side.IsTextTrimmed(),
                                "a reading does not fit the rail");
                 }
-                auto file = std::wstring(L"panel-") + state.name + (light ? L"-light" : L"-dark") +
-                            (ukrainian ? L"-uk.png" : L"-en.png");
-                // Acrylic cannot be rendered to a bitmap; its fallback color can.
-                auto presenter = VisualTreeHelper::GetParent(p->content).as<ContentPresenter>();
-                auto material = p->content.Resources().Lookup(box_value(L"Material")).as<AcrylicBrush>();
-                presenter.Background(SolidColorBrush(material.FallbackColor()));
-                fixture.Wait(50);
-                SaveImage(presenter, folder, file.c_str());
+                fixture.Save(*p, folder, std::wstring(L"panel-") + state.name + (light ? L"-light" : L"-dark") +
+                                             (ukrainian ? L"-uk.png" : L"-en.png"));
                 fixture.Close(*p);
             }
             panelTest::contrast = false;

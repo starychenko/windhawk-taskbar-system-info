@@ -231,14 +231,18 @@ clicked, and only one panel is open at a time.
 On the left are the processor, memory, disk and GPU with their temperatures and
 last minute. Choose one to see its graph and the apps that use it. An app
 includes everything it started; click it to see its parts. The last row holds
-the remaining apps, so the list adds up to the total. The order changes every
-five seconds and stays still while you point at the list or have an app open.
+the remaining apps, so CPU and memory rows add up to the total. GPU rows can
+exceed it: the total is the busiest part of the GPU, and apps may use different
+parts. The order changes every five seconds and stays still while you point at
+the list or have an app open.
 **Task Manager** opens the Windows tool, **Move** starts move mode.
 Up, Down and Tab move through the panel, Enter opens an app.
 
 While the setting is on, the CPU number in the widget changes its meaning too:
 it is the share of time the processor is busy, because only then do the apps add
-up to it. The usual number also counts turbo speed, so it is often higher.
+up to it. The usual number also counts turbo speed, so it is often higher. While
+the panel is open, CPU and GPU loads are the mean of the last three readings,
+usually three seconds, in the widget as well.
 
 What the panel cannot know:
 
@@ -658,6 +662,9 @@ The same test opens the details panel with synthetic apps. It checks updates in
 place, sorting, keyboard use, both languages, themes and settings changes, a
 second taskbar, and that nothing is left after 20 removals with the panel open.
 The panel's window is kept off the screen and Task Manager is not started.
+`.\tests\run-ui-smoke.ps1 -LivePanel <folder>` shows real apps in the panel
+instead, checks that the shown rows add up to the shown totals, and saves
+pictures to that folder.
 
 These isolated checks do not inject Explorer, change desktop DPI or prove a
 physical move between monitors with different taskbar heights.

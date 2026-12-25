@@ -288,14 +288,18 @@ clicked, and only one panel is open at a time.
 On the left are the processor, memory, disk and GPU with their temperatures and
 last minute. Choose one to see its graph and the apps that use it. An app
 includes everything it started; click it to see its parts. The last row holds
-the remaining apps, so the list adds up to the total. The order changes every
-five seconds and stays still while you point at the list or have an app open.
+the remaining apps, so CPU and memory rows add up to the total. GPU rows can
+exceed it: the total is the busiest part of the GPU, and apps may use different
+parts. The order changes every five seconds and stays still while you point at
+the list or have an app open.
 **Task Manager** opens the Windows tool, **Move** starts move mode.
 Up, Down and Tab move through the panel, Enter opens an app.
 
 While the setting is on, the CPU number in the widget changes its meaning too:
 it is the share of time the processor is busy, because only then do the apps add
-up to it. The usual number also counts turbo speed, so it is often higher.
+up to it. The usual number also counts turbo speed, so it is often higher. While
+the panel is open, CPU and GPU loads are the mean of the last three readings,
+usually three seconds, in the widget as well.
 
 What the panel cannot know:
 
@@ -1366,6 +1370,8 @@ HANDLE g_metricsWorkerWakeEvent = nullptr;
 
 // The details panel's data, described where it is collected.
 std::atomic<bool> g_panelOpen{false};
+// Seconds between two readings while it is open: 2 where they take long.
+std::atomic<int> g_panelPeriod{1};
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings);
 void PreparePanelSources();
 void ClosePanelSources();
@@ -5548,9 +5554,10 @@ SampleTime AdvanceSampleDeadline(SampleTime previous,
     return previous + interval * ((now - previous) / interval + 1);
 }
 
-// An open details panel is refreshed every second.
+// While a details panel is open, totals and apps describe the same seconds.
 std::chrono::seconds MetricsInterval(const ModSettings& settings) {
-    return std::chrono::seconds(g_panelOpen ? 1 : settings.updateInterval);
+    return std::chrono::seconds(g_panelOpen ? g_panelPeriod.load()
+                                            : settings.updateInterval);
 }
 
 void MetricsWorkerProc() {
@@ -5760,8 +5767,8 @@ struct PanelData {  // Never changes once it is published.
     bool appsReady = false;  // The first loads need two refreshes.
     std::vector<PanelApp> apps;
     // Measured together with the apps: cpu is exactly the sum of the apps,
-    // finishedCpu and interruptsCpu.
-    double cpu = 0, finishedCpu = 0, interruptsCpu = 0;
+    // finishedCpu and interruptsCpu, and no app uses more than gpu.
+    double cpu = 0, gpu = 0, finishedCpu = 0, interruptsCpu = 0;
     double systemMemoryMb = 0;  // Used memory that belongs to no app.
     std::wstring diskLeader;    // Name of an app; empty when in doubt.
     std::vector<PanelDisk> disks;
@@ -5935,10 +5942,8 @@ void ClassifyPanelProcess(PanelProcess& process, const PanelFolders& folders) {
         (description.size() <= 3 && !product.empty())) {
         description.clear();
     }
-    if (file == L"conhost.exe") {
-        process.name = L"Console window host";
-    } else if (!description.empty() &&
-               (product.empty() || description.size() <= product.size())) {
+    if (!description.empty() &&
+        (product.empty() || description.size() <= product.size())) {
         process.name = std::move(description);
     } else if (!product.empty()) {
         process.name = std::move(product);
@@ -6225,7 +6230,7 @@ struct PanelLoad {
 };
 
 struct PanelTick {  // The loads of one refresh.
-    double cpu = 0, interrupts = 0;
+    double cpu = 0, gpu = 0, interrupts = 0;
     double unreadable = 0;  // Transferred by programs whose disk work is hidden.
     std::unordered_map<std::wstring, PanelLoad> apps;
 };
@@ -6305,6 +6310,7 @@ void AveragePanelLoads(PanelData& data, const std::deque<PanelTick>& ticks) {
     double inApps = 0;
     for (const PanelTick& tick : ticks) {
         data.cpu += tick.cpu * share;
+        data.gpu += tick.gpu * share;
         data.interruptsCpu += tick.interrupts * share;
     }
     for (PanelApp& app : data.apps) {
@@ -6390,6 +6396,7 @@ std::wstring PanelProcessorName(std::wstring name) {
 struct PanelSources {
     std::deque<PanelTotals> history;
     // The rest is kept only while a panel is open.
+    size_t samples = 0;  // How many of the totals were taken since then.
     PanelGpuSample gpu;
     std::vector<PanelDisk> disks;
     std::wstring gpuName;
@@ -6758,6 +6765,25 @@ std::optional<double> ReadPanelCpuPerformance() {
     return value.doubleValue;
 }
 
+// The loads of the apps are means of the last refreshes. While they are shown,
+// the totals in the widget and the panel are means of the same seconds.
+void AveragePanelTotal(double& load, std::optional<double> PanelTotals::*total) {
+    const auto& history = g_panelSources.history;
+    // After a sleep the history is shorter.
+    size_t count = std::min(
+        {g_panelSources.samples, kPanelMeanTicks, history.size()});
+    double sum = 0;
+    for (size_t i = history.size() - count; i < history.size(); i++) {
+        if (!(history[i].*total)) {
+            return;
+        }
+        sum += *(history[i].*total);
+    }
+    if (count) {
+        load = sum / static_cast<double>(count);
+    }
+}
+
 // Metrics thread only, right after a sample was collected.
 void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
     bool open = g_panelOpen;
@@ -6810,12 +6836,15 @@ void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) 
 
     std::lock_guard lock(g_panelMutex);
     sources.history = std::move(g_panelSources.history);
+    sources.samples = open ? g_panelSources.samples + 1 : 0;
     g_panelSources = std::move(sources);
     auto& history = g_panelSources.history;
     history.push_back(totals);
     while (totals.at - history.front().at > kPanelHistory) {
         history.pop_front();
     }
+    AveragePanelTotal(snapshot.cpu, &PanelTotals::cpu);
+    AveragePanelTotal(snapshot.gpu, &PanelTotals::gpu);
 }
 
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
@@ -7474,6 +7503,8 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     {
         std::lock_guard lock(g_panelMutex);
         gpu = g_panelSources.gpu;
+        const auto& history = g_panelSources.history;
+        tick.gpu = history.empty() ? 0 : history.back().gpu.value_or(0);
     }
     data.apps = BuildPanelApps(table_, gpu, tick);
     if (total > 0) {
@@ -7551,7 +7582,6 @@ void RunPanelSampler() {
     } apartment;
     auto sampler = std::make_unique<PanelSampler>();
     PublishPanelData(sampler->Describe());
-    std::chrono::seconds period{1};
     // The first refresh reads the names of all programs and doesn't count.
     int slowRefreshes = -1;
     while (!g_stopPanelSampler) {
@@ -7564,10 +7594,12 @@ void RunPanelSampler() {
                     now - started > std::chrono::milliseconds(30);
         slowRefreshes = slow ? slowRefreshes + 1 : 0;
         if (slowRefreshes == 3) {
-            period = std::chrono::seconds(2);
+            g_panelPeriod = 2;
         }
         auto wait = std::chrono::ceil<std::chrono::milliseconds>(
-            NextPanelRefresh(started, now, period) - now);
+            NextPanelRefresh(started, now,
+                             std::chrono::seconds(g_panelPeriod)) -
+            now);
         if (WaitForSingleObject(g_panelSamplerStopEvent,
                                 static_cast<DWORD>(wait.count())) ==
             WAIT_FAILED) {
@@ -7605,6 +7637,7 @@ bool StartPanelSampler() {
             return false;
         }
         g_stopPanelSampler = false;
+        g_panelPeriod = 1;
         try {
             g_panelSampler.emplace(PanelSamplerProc);
         } catch (...) {
@@ -14217,13 +14250,13 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <DataTemplate x:Key='Row'>
 <Button Style='{StaticResource FlatButton}' Height='32' Padding='8,0,8,0' AllowFocusOnInteraction='False'>
 <Grid>
-<Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition/><ColumnDefinition Width='Auto'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
 <Grid x:Name='IconBox' Width='26' Height='16'>
 <Image x:Name='Icon' Width='16' Height='16' HorizontalAlignment='Left'/>
 <Path x:Name='Outline' Stroke='{StaticResource Text2}' HorizontalAlignment='Left' Data='M3.5,2.5H12.5A2,2,0,0,1,14.5,4.5V11.5A2,2,0,0,1,12.5,13.5H3.5A2,2,0,0,1,1.5,11.5V4.5A2,2,0,0,1,3.5,2.5ZM1.5,6H14.5'/>
 </Grid>
 <TextBlock Grid.Column='1' Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
-<TextBlock x:Name='Second' Grid.Column='2' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Second' Grid.Column='2' Style='{StaticResource Small}' Margin='8,0,0,0'/>
 <TextBlock x:Name='Main' Grid.Column='3' Style='{StaticResource Body}' HorizontalAlignment='Right'/>
 <TextBlock x:Name='Chevron' Margin='0,-2,0,2' Grid.Column='4' Style='{StaticResource Glyph}' FontSize='10' HorizontalAlignment='Center'/>
 </Grid>
@@ -14231,9 +14264,9 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 </DataTemplate>
 <DataTemplate x:Key='Part'>
 <Grid Height='24' Padding='34,0,8,0'>
-<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
 <TextBlock Style='{StaticResource Small}' Foreground='{StaticResource Text1}'><Run x:Name='Label'/><Run x:Name='Note' Foreground='{StaticResource Text2}'/></TextBlock>
-<TextBlock x:Name='Second' Grid.Column='1' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Second' Grid.Column='1' Style='{StaticResource Small}' Margin='8,0,0,0'/>
 <TextBlock x:Name='Main' Grid.Column='2' Style='{StaticResource Small}' Foreground='{StaticResource Text1}' HorizontalAlignment='Right'/>
 </Grid>
 </DataTemplate>
@@ -15273,7 +15306,8 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
         FillPanelRow(
             p, row,
             {.label = name,
-             .note = expanded ? processes : L"",
+             // The long name of Windows leaves no room for it.
+             .note = expanded && !app->isWindows ? processes : L"",
              .second = second,
              .main = main,
              .chevron = !family    ? L""
@@ -15451,9 +15485,8 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
                     double total) {
         if (app) {
             top.heading = t(kPanelTopLoad, {PanelAppName(t, *app)});
-            top.summary = t(kPanelShare, {FormatPercent(share),
-                                          FormatPercent(std::max(share,
-                                                                 total))});
+            top.summary = t(kPanelShare,
+                            {FormatPercent(share), FormatPercent(total)});
         } else {
             top.heading = t(idle);
             top.summary = std::move(idleText);
@@ -15461,14 +15494,16 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
     };
     if (p.page == PanelPage::Cpu) {
         top.temperature = &PanelTotals::cpuTemp;
-        auto busy = now.cpuAvailable
-                        ? t(kPanelInUse, {FormatPercent(now.cpu)})
+        // The apps add up to the engine's total, a mean of the last seconds.
+        double total = ready ? data->cpu : now.cpu;
+        auto busy = ready || now.cpuAvailable
+                        ? t(kPanelInUse, {FormatPercent(total)})
                         : std::wstring(L"-");
         if (selected)
             across();
         else
             load(ready ? kPanelCpuIdle : kPanelCpu, busy,
-                 app ? app->cpu : 0, now.cpu);
+                 app ? app->cpu : 0, total);
         if (data) {
             top.shortHardware = data->cpuName;
             top.hardware = data->cpuGhz > 0
@@ -15517,7 +15552,7 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
                      ? t(kPanelVramUse, {t.Number(now.vramUsedGb, 1),
                                          t.Number(now.vramTotalGb, 1)})
                      : L"-",
-                 app ? app->gpu : 0, now.gpu);
+                 app ? app->gpu : 0, app ? data->gpu : 0);
         if (data) {
             top.shortHardware = data->gpuName;
             top.hardware =

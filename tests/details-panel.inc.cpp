@@ -220,6 +220,7 @@ void PanelLoads() {
     auto refresh = [&] {
         PanelTick tick;
         tick.cpu = 25;
+        tick.gpu = ticks.empty() ? 60 : 90;
         tick.interrupts = 1;
         PanelData data;
         data.apps = BuildPanelApps(pc.table, gpu, tick);
@@ -239,6 +240,8 @@ void PanelLoads() {
             cpu += app.cpu;
         }
         Check(Near(cpu, data.cpu), "apps, finished programs and interrupts add up to the total");
+        Check(std::all_of(data.apps.begin(), data.apps.end(), [&](auto& app) { return app.gpu <= data.gpu; }),
+              "no app uses the graphics card more than all of them");
         return data;
     };
     auto find = [](const PanelData& data, const wchar_t* key) -> const PanelApp& {
@@ -270,7 +273,8 @@ void PanelLoads() {
     pc.table.byPid.at(22)->finished = true;
     pc.table.byPid.at(22)->memoryMb = 0;
     data = refresh();
-    Check(Near(find(data, studioKey).cpu, (14 + 14 + 11) / 3.0), "loads are the mean of three refreshes");
+    Check(Near(find(data, studioKey).cpu, (14 + 14 + 11) / 3.0) && Near(data.gpu, (60 + 90 + 90) / 3.0),
+          "loads are the mean of three refreshes");
     Check(find(data, studioKey).programs == 1 && find(data, studioKey).parts.size() == 2 &&
               find(data, studioKey).parts[1].processes == 0, "a finished part stays while its work is in the mean");
     DropFinishedPanelProcesses(pc.table);
@@ -345,10 +349,25 @@ void PanelTotalsFeed() {
     Check(g_panelSources.disks.empty() && !g_processVramCounter, "the rest waits for an open panel");
 
     g_panelOpen = true;
+    for (double shown : {40.0, 35.0, 30.0, 20.0}) {
+        // 40, 30, 20 and 10 percent: the mean of up to three since the opening.
+        snapshot.cpu = 40 - 10.0 * g_panelSources.samples;
+        RecordPanelSample(snapshot, settings);
+        Check(Near(snapshot.cpu, shown), "the widget shows the mean that the apps add up to");
+        WaitForPanelDrives();
+        snapshot.capturedAt += std::chrono::seconds(1);
+    }
+    Check(Near(*PanelTotalsHistory().back().cpu, 10), "the graphs keep every sample as it was");
+    snapshot.capturedAt += std::chrono::hours(1);
     RecordPanelSample(snapshot, settings);
+    Check(Near(snapshot.cpu, 20) && PanelTotalsHistory().size() == 1, "after a sleep only new samples count");
     WaitForPanelDrives();
     snapshot.capturedAt += std::chrono::seconds(1);
     RecordPanelSample(snapshot, settings);
+    g_panelPeriod = 2;
+    Check(MetricsInterval(settings) == std::chrono::seconds(2), "the totals keep pace with slower refreshes of the apps");
+    g_panelPeriod = 1;
+    snapshot.cpu = 10;
     g_panelOpen = false;
     Check(g_panelSources.disks.size() == 1 && g_panelSources.gpuName == L"Test GPU", "an open panel describes the hardware");
     const PanelDisk& disk = g_panelSources.disks[0];
