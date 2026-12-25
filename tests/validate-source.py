@@ -182,7 +182,7 @@ def main() -> int:
             assert f"'{library}'" in script, f"{script_path.name} misses {library}"
 
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 37, f"Expected 37 settings, got {len(settings)}"
+    assert len(settings) == 38, f"Expected 38 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -220,6 +220,9 @@ def main() -> int:
 
     show_network = next(item for item in settings if "showNetwork" in item)
     assert show_network["showNetwork"] is False
+
+    details_panel = next(item for item in settings if "detailsPanel" in item)
+    assert details_panel["detailsPanel"] is False
 
     network_unit = next(item for item in settings if "networkUnit" in item)
     assert network_unit["networkUnit"] == "bytes"

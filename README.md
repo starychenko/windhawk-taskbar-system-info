@@ -24,8 +24,10 @@ Normal readings use the taskbar text color. Temperature and memory alerts add
 color when a threshold is reached. Light, dark and Windows high-contrast themes
 are supported. You can also set the fonts, colors, opacity and alert thresholds.
 
-In normal use, clicks pass through to the taskbar. To enable moving, set
-**Move widget hotkey** to an unused combination and press it. The widget stays
+In normal use, clicks pass through to the taskbar. An optional
+[details panel](#details-panel) opens on a click and shows which apps load the PC.
+
+To enable moving, set **Move widget hotkey** to an unused combination and press it. The widget stays
 live, gets a hand cursor and a translucent background only while dragging, and
 snaps to a usable place. A red frame means the position cannot be saved.
 **Enter** saves it, **Esc** cancels it.
@@ -218,6 +220,39 @@ If the selected display disconnects, the widget temporarily uses the primary
 taskbar. Its saved profile stays intact. When the display returns, the widget
 returns to it too.
 
+## Details panel
+
+Turn on **Open the details panel by clicking the widget** to see what loads the
+PC. It is off by default. Click the widget to open the panel above it; click
+again, click elsewhere or press **Esc** to close it. A right click still belongs
+to the taskbar. With **Show on all monitors**, the panel opens at the copy you
+clicked, and only one panel is open at a time.
+
+On the left are the processor, memory, disk and GPU with their temperatures and
+last minute. Choose one to see its graph and the apps that use it. An app
+includes everything it started; click it to see its parts. The last row holds
+the remaining apps, so the list adds up to the total. The order changes every
+five seconds and stays still while you point at the list or have an app open.
+**Task Manager** opens the Windows tool, **Move** starts move mode.
+Up, Down and Tab move through the panel, Enter opens an app.
+
+While the setting is on, the CPU number in the widget changes its meaning too:
+it is the share of time the processor is busy, because only then do the apps add
+up to it. The usual number also counts turbo speed, so it is often higher.
+
+What the panel cannot know:
+
+- Apps are measured only while the panel is open, so their part of the graph
+  grows from the right edge after opening.
+- Windows shows the exact disk speed of each app only to an administrator. The
+  panel names an app only when the disk is busy and one app clearly leads.
+- A missing reading is shown as `-` or **Sensor not found**, never as zero.
+  Temperatures come from the sources described below.
+
+The panel only shows information. It cannot end a process and shows no file
+paths. It follows the light, dark and high-contrast themes and speaks Ukrainian
+when Windows does, English otherwise.
+
 ## Placement and spacing
 
 Placement uses the visible hit areas of Start, Search, Task View, Widgets/weather,
@@ -262,7 +297,8 @@ compatibility fix. A particular Taskbar Styler preset still needs a live check.
 ## Metrics and alerts
 
 - CPU usage comes from Windows Processor Utility when available, with
-  `GetSystemTimes` as the fallback.
+  `GetSystemTimes` as the fallback. With the [details panel](#details-panel) on,
+  it is the share of time the processor is busy.
 - GPU usage and memory usage come from Windows performance counters. Adapter
   identity and memory capacity come from D3DKMT, with DXGI as the fallback.
 - RAM usage and capacity come from Windows memory status.
@@ -305,8 +341,9 @@ older low-memory card is detected incorrectly, set the memory type explicitly.
 
 The mod reads system information. It does not control clocks, fans, power limits
 or GPU settings. Network rates come from local Windows interface counters,
-summed over connected physical adapters; no traffic is inspected. The mod does
-not collect disk activity, send telemetry or make internet requests.
+summed over connected physical adapters; no traffic is inspected. Disk activity
+and running apps are read only for the details panel when you turn it on. The mod
+does not send telemetry or make internet requests.
 
 LibreHardwareMonitor publishes its readings through a web server on your
 computer. When the mod uses it, it asks `127.0.0.1` for the sensor list. That
@@ -463,6 +500,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Taskbar monitor** | Initial display, range 1-32. Monitor 1 is primary; the rest follow their position in the virtual desktop and may differ from Windows numbering. |
 | **Show on all monitors** | Off by default. Adds a read-only copy of the widget to every other monitor's taskbar. Each copy uses its own taskbar theme and responds to layout changes independently of metric sampling, including on other UI threads. Copies use that monitor's saved position or Left offset and never reserve space before Start. |
 | **Move widget hotkey** | Disabled by default. Set an unused combination to enable moving. |
+| **Open the details panel by clicking the widget** | Off by default. A click shows which apps load the PC. While it is on, CPU usage is the share of time the processor is busy. |
 | **Reserve space before the Start button** | Allows the button group to shift when a safe reservation fits. Off by default. |
 | **Reserved space gap** | Gap after a reservation. Range: 0-100 logical pixels; default: 8; effective minimum: 6. |
 | **Update interval** | Collection interval, 1-10 seconds; default: 1. |
@@ -612,6 +650,11 @@ changing its layout or position. Its PNGs are written to
 `documentation-` use the workstation readings shown above. The separate boundary
 renders retain maximum test values, including 200°C and 1024 GiB; they are not
 used in the screenshot gallery.
+
+The same test opens the details panel with synthetic apps. It checks updates in
+place, sorting, keyboard use, both languages, themes and settings changes, a
+second taskbar, and that nothing is left after 20 removals with the panel open.
+The panel's window is kept off the screen and Task Manager is not started.
 
 These isolated checks do not inject Explorer, change desktop DPI or prove a
 physical move between monitors with different taskbar heights.

@@ -81,8 +81,10 @@ Normal readings use the taskbar text color. Temperature and memory alerts add
 color when a threshold is reached. Light, dark and Windows high-contrast themes
 are supported. You can also set the fonts, colors, opacity and alert thresholds.
 
-In normal use, clicks pass through to the taskbar. To enable moving, set
-**Move widget hotkey** to an unused combination and press it. The widget stays
+In normal use, clicks pass through to the taskbar. An optional
+[details panel](#details-panel) opens on a click and shows which apps load the PC.
+
+To enable moving, set **Move widget hotkey** to an unused combination and press it. The widget stays
 live, gets a hand cursor and a translucent background only while dragging, and
 snaps to a usable place. A red frame means the position cannot be saved.
 **Enter** saves it, **Esc** cancels it.
@@ -275,6 +277,39 @@ If the selected display disconnects, the widget temporarily uses the primary
 taskbar. Its saved profile stays intact. When the display returns, the widget
 returns to it too.
 
+## Details panel
+
+Turn on **Open the details panel by clicking the widget** to see what loads the
+PC. It is off by default. Click the widget to open the panel above it; click
+again, click elsewhere or press **Esc** to close it. A right click still belongs
+to the taskbar. With **Show on all monitors**, the panel opens at the copy you
+clicked, and only one panel is open at a time.
+
+On the left are the processor, memory, disk and GPU with their temperatures and
+last minute. Choose one to see its graph and the apps that use it. An app
+includes everything it started; click it to see its parts. The last row holds
+the remaining apps, so the list adds up to the total. The order changes every
+five seconds and stays still while you point at the list or have an app open.
+**Task Manager** opens the Windows tool, **Move** starts move mode.
+Up, Down and Tab move through the panel, Enter opens an app.
+
+While the setting is on, the CPU number in the widget changes its meaning too:
+it is the share of time the processor is busy, because only then do the apps add
+up to it. The usual number also counts turbo speed, so it is often higher.
+
+What the panel cannot know:
+
+- Apps are measured only while the panel is open, so their part of the graph
+  grows from the right edge after opening.
+- Windows shows the exact disk speed of each app only to an administrator. The
+  panel names an app only when the disk is busy and one app clearly leads.
+- A missing reading is shown as `-` or **Sensor not found**, never as zero.
+  Temperatures come from the sources described below.
+
+The panel only shows information. It cannot end a process and shows no file
+paths. It follows the light, dark and high-contrast themes and speaks Ukrainian
+when Windows does, English otherwise.
+
 ## Placement and spacing
 
 Placement uses the visible hit areas of Start, Search, Task View, Widgets/weather,
@@ -319,7 +354,8 @@ compatibility fix. A particular Taskbar Styler preset still needs a live check.
 ## Metrics and alerts
 
 - CPU usage comes from Windows Processor Utility when available, with
-  `GetSystemTimes` as the fallback.
+  `GetSystemTimes` as the fallback. With the [details panel](#details-panel) on,
+  it is the share of time the processor is busy.
 - GPU usage and memory usage come from Windows performance counters. Adapter
   identity and memory capacity come from D3DKMT, with DXGI as the fallback.
 - RAM usage and capacity come from Windows memory status.
@@ -362,8 +398,9 @@ older low-memory card is detected incorrectly, set the memory type explicitly.
 
 The mod reads system information. It does not control clocks, fans, power limits
 or GPU settings. Network rates come from local Windows interface counters,
-summed over connected physical adapters; no traffic is inspected. The mod does
-not collect disk activity, send telemetry or make internet requests.
+summed over connected physical adapters; no traffic is inspected. Disk activity
+and running apps are read only for the details panel when you turn it on. The mod
+does not send telemetry or make internet requests.
 
 LibreHardwareMonitor publishes its readings through a web server on your
 computer. When the mod uses it, it asks `127.0.0.1` for the sensor list. That
@@ -520,6 +557,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Taskbar monitor** | Initial display, range 1-32. Monitor 1 is primary; the rest follow their position in the virtual desktop and may differ from Windows numbering. |
 | **Show on all monitors** | Off by default. Adds a read-only copy of the widget to every other monitor's taskbar. Each copy uses its own taskbar theme and responds to layout changes independently of metric sampling, including on other UI threads. Copies use that monitor's saved position or Left offset and never reserve space before Start. |
 | **Move widget hotkey** | Disabled by default. Set an unused combination to enable moving. |
+| **Open the details panel by clicking the widget** | Off by default. A click shows which apps load the PC. While it is on, CPU usage is the share of time the processor is busy. |
 | **Reserve space before the Start button** | Allows the button group to shift when a safe reservation fits. Off by default. |
 | **Reserved space gap** | Gap after a reservation. Range: 0-100 logical pixels; default: 8; effective minimum: 6. |
 | **Update interval** | Collection interval, 1-10 seconds; default: 1. |
@@ -686,6 +724,12 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   $name:uk-UA: Клавіша переміщення віджета
   $description: "Move the live widget with a hand cursor; red indicates no space. Drag between taskbars, Enter to save, Esc to cancel, Home to reset. Disabled by default. Set Ctrl/Alt/Shift/Win plus A-Z, 0-9 or F1-F24; empty disables it. Avoid combinations used by other apps or AltGr."
   $description:uk-UA: "Переміщення живого віджета з курсором руки; червоне підсвічування означає брак місця. Перетягуйте між панелями; Enter зберігає, Esc скасовує, Home готує скидання. Типово вимкнено. Ctrl/Alt/Shift/Win та A-Z, 0-9 або F1-F24; порожнє значення вимикає. Уникайте комбінацій інших програм та AltGr."
+
+- detailsPanel: false
+  $name: Open the details panel by clicking the widget
+  $name:uk-UA: Відкривати панель подробиць клацанням по віджету
+  $description: "A click on the widget shows which apps load this PC. While this is on, the CPU percentage is the share of time the processor is busy, in the widget and in the panel, because only then do the apps add up to it. The usual number also counts turbo speed, so it is often higher. When this is off, the widget does not react to clicks."
+  $description:uk-UA: "Клацання по віджету показує, які програми навантажують цей ПК. Поки це увімкнено, відсоток CPU у віджеті й на панелі означає частку часу, коли процесор зайнятий, бо лише тоді програми в сумі дають це число. Звичайне число враховує ще й турбочастоту, тому часто більше. Коли вимкнено, віджет не реагує на клацання."
 
 - reserveSpace: false
   $name: Reserve space before the Start button
@@ -918,6 +962,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <commctrl.h>
 #include <objidl.h>
 #include <gdiplus.h>
+#include <shellapi.h>
+#include <shlobj.h>
 // Keep Winsock definitions before IP Helper; the Windhawk headers depend on it.
 #include <winsock2.h>
 #include <ws2ipdef.h>
@@ -936,6 +982,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 #include <cwctype>
 #include <deque>
 #include <exception>
+#include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <list>
@@ -953,10 +1001,17 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.Composition.h>
+#include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.UI.Xaml.Documents.h>
+#include <winrt/Windows.UI.Xaml.Input.h>
+#include <winrt/Windows.UI.Xaml.Markup.h>
+#include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.h>
@@ -1077,6 +1132,7 @@ struct ModSettings {
     bool showNetwork = false;
     bool allMonitors = false;
     bool networkBits = false;
+    bool detailsPanel = false;
     WidgetLayoutMode preferredLayout = WidgetLayoutMode::Full;
     bool showCpuGraph = true, showGpuGraph = true;
     int reserveGap = 8;
@@ -1135,6 +1191,14 @@ void RemovePlacementControl();
 void CancelMoveEditor();
 void InvalidateMonitorKeys();
 std::wstring MonitorKey(HWND window);
+struct WidgetPanel;
+WidgetPanel* g_widgetPanel = nullptr;  // The main widget's; its UI thread only.
+bool SyncPanel(WidgetPanel*& panel,
+               HWND window,
+               Grid host,
+               const ModSettings& settings);
+bool DetachPanel(WidgetPanel*& panel);
+void CloseOpenPanel();
 std::optional<HWND> DraggedTaskbarWindow();
 double PreferredTaskbarLeft(HWND window, double width, const ModSettings& settings);
 std::optional<double> SavedTaskbarFraction(HWND window);
@@ -1391,6 +1455,7 @@ void LoadSettings() {
     settings.showNetwork = Wh_GetIntSetting(L"showNetwork") != 0;
     settings.allMonitors = Wh_GetIntSetting(L"allMonitors") != 0;
     settings.networkBits = GetStringSetting(L"networkUnit") == L"bits";
+    settings.detailsPanel = Wh_GetIntSetting(L"detailsPanel") != 0;
     settings.updateInterval =
         std::clamp(Wh_GetIntSetting(L"updateInterval"), 1, 10);
     settings.historySeconds =
@@ -7922,6 +7987,8 @@ void ApplyWidgetSettings() {
                         g_widgetLayout && g_widgetLayout->mode ==
                                               WidgetLayoutMode::CompactOneRow);
 
+    SyncPanel(g_widgetPanel, nullptr, g_widgetHost, settings);
+
     ++g_widgetVisualRevision;
     ApplyTaskbarPlacement(settings);
     auto now = SampleTime::clock::now();
@@ -8180,6 +8247,7 @@ LRESULT CALLBACK TaskbarNotificationsProc(HWND window, UINT message,
         if (message == WM_DISPLAYCHANGE ||
             (message == WM_SETTINGCHANGE && wParam == SPI_SETWORKAREA)) {
             CancelMoveEditor();
+            CloseOpenPanel();
             InvalidateMonitorKeys();
             RequestWidgetCopySync();
             g_placementApplyPending = true;
@@ -8464,6 +8532,8 @@ Grid CreateNetworkRow(PCWSTR label,
 
 bool RemoveWidget() {
     RemovePlacementControl();
+    if (!DetachPanel(g_widgetPanel))
+        return false;
     if (g_widgetHost &&
         !UnregisterWidgetBorderCallbacks(g_widgetHost, g_borderSubscriptions))
         return false;
@@ -9300,6 +9370,7 @@ struct SecondaryWidget {
     bool queued = false, updating = false, styled = false, highContrast = false;
     bool cleanupPending = false;
     double previousLeft = 0;
+    WidgetPanel* panel = nullptr;
 };
 struct PendingCopyCleanup {
     DWORD threadId;
@@ -9477,6 +9548,7 @@ bool DetachSecondaryWidget(SecondaryWidget& copy) {
                 L"retry");
         }
     };
+    removed = DetachPanel(copy.panel) && removed;
     revoke(copy.layoutToken,
            [&](event_token token) { copy.root.LayoutUpdated(token); });
     revoke(copy.unloadedToken,
@@ -9696,7 +9768,8 @@ void SyncCopyOnOwner(void* value) {
         copy->settings = context.settings;
         copy->model = context.model;
         UpdateSecondaryWidget(*copy, true);
-        context.succeeded = true;
+        context.succeeded = SyncPanel(copy->panel, context.window,
+                                      copy->view.host, *copy->settings);
     } catch (...) {
         Wh_Log(L"Secondary taskbar reconciliation failed: %08X",
                static_cast<unsigned>(winrt::to_hresult()));
@@ -11706,6 +11779,7 @@ void BeginMoveEditor() {
         CancelMoveEditor();
         return;
     }
+    CloseOpenPanel();
     HWND target = g_taskbarWindow.load();
     if (!IsCurrentProcessTaskbarWindow(target)) {
         target = FindConfiguredTaskbarWindow();
@@ -11875,6 +11949,2215 @@ void RemovePlacementControl() {
         ReleasePlacementClass(kMoveWindowClass, g_moveClassRegistered);
     }
 }
+
+// ===================== Details panel =====================
+// A view-only flyout opened by a click on the widget. Each widget owns one
+// WidgetPanel on its taskbar's UI thread; only one of them is open at a time.
+
+// ----- Panel data contract (begin): provided by the sampler ------------------
+struct PanelTotals {  // One sample, once a second at most; nullopt = unknown.
+    SampleTime at;
+    std::optional<double> cpu, ram, gpu, disk, cpuTemp, gpuTemp, diskTemp;
+};
+struct PanelAppPart {
+    std::wstring name;
+    uint32_t processes = 0;
+    double cpu = 0, memoryMb = 0;
+};
+struct PanelApp {
+    std::wstring key;  // Stable while the panel is open.
+    std::wstring name;
+    std::wstring iconSource;  // Path of a program or empty; never shown.
+    uint32_t processes = 0, programs = 0;
+    double cpu = 0, memoryMb = 0, gpu = 0;
+    std::optional<double> vramMb;
+    bool isWindows = false;
+    std::vector<PanelAppPart> parts;  // Sorted by CPU, everything in the app.
+    std::vector<std::pair<SampleTime, float>> cpuHistory;  // Since opening.
+};
+struct PanelDisk {
+    std::wstring volumes;
+    std::wstring model;
+    bool ssd = false;
+    bool system = false;
+    double freeGb = 0, totalGb = 0, active = 0, readMb = 0, writeMb = 0;
+    std::optional<double> temp;
+};
+struct PanelData {  // Immutable once published.
+    SampleTime at;
+    bool appsReady = false;
+    std::vector<PanelApp> apps;
+    double finishedCpu = 0, interruptsCpu = 0, systemMemoryMb = 0;
+    std::wstring diskLeader;
+    std::vector<PanelDisk> disks;
+    std::wstring cpuName, gpuName;
+    double cpuGhz = 0;
+    std::optional<double> gpuFanRpm;
+};
+bool StartPanelSampler() { return true; }
+void StopPanelSampler() {}
+std::shared_ptr<const PanelData> LatestPanelData() { return nullptr; }
+std::vector<PanelTotals> PanelTotalsHistory() { return {}; }
+// ----- Panel data contract (end) ---------------------------------------------
+
+// ----- Panel text ------------------------------------------------------------
+struct PanelString {
+    PCWSTR en, uk;
+};
+struct PanelPlural {
+    PCWSTR one, many, ukOne, ukFew, ukMany;
+};
+constexpr PanelString kPanelTitle{L"System details", L"Докладно про систему"};
+constexpr PanelString kPanelResources{L"Resources", L"Ресурси"};
+constexpr PanelString kPanelApps{L"Apps", L"Програми"};
+constexpr PanelString kPanelCpu{L"CPU", L"Процесор"};
+constexpr PanelString kPanelMemory{L"Memory", L"Пам'ять"};
+constexpr PanelString kPanelDisk{L"Disk", L"Диск"};
+constexpr PanelString kPanelGpu{L"GPU", L"Відеокарта"};
+constexpr PanelString kPanelVram{L"GPU memory", L"Відеопам'ять"};
+constexpr PanelString kPanelNetwork{L"Network", L"Мережа"};
+constexpr PanelString kPanelTaskManager{L"Task Manager", L"Диспетчер задач"};
+constexpr PanelString kPanelMove{L"Move", L"Перемістити"};
+constexpr PanelString kPanelDegrees{L"%1 °C", L"%1 °C"};
+constexpr PanelString kPanelWarm{L"Warm %1 °C", L"Тепло %1 °C"};
+constexpr PanelString kPanelHot{L"Hot %1 °C", L"Гаряче %1 °C"};
+constexpr PanelString kPanelHigh{L"High %1", L"Багато %1"};
+constexpr PanelString kPanelFull{L"Almost full", L"Майже повна"};
+constexpr PanelString kPanelNoSensor{L"Sensor not found",
+                                     L"Датчик не знайдено"};
+constexpr PanelString kPanelTopLoad{L"Busiest app: %1",
+                                    L"Найбільше навантажує %1"};
+constexpr PanelString kPanelTopMemory{L"Most memory: %1",
+                                      L"Найбільше пам'яті займає %1"};
+constexpr PanelString kPanelShare{L"%1 of the %2 load",
+                                  L"%1 із %2 навантаження"};
+constexpr PanelString kPanelMemoryShare{L"%1 of %2 in use",
+                                        L"%1 із %2 зайнятих"};
+constexpr PanelString kPanelCpuIdle{L"The CPU is almost idle",
+                                    L"Процесор майже вільний"};
+constexpr PanelString kPanelGpuIdle{L"The GPU is almost idle",
+                                    L"Відеокарта майже не зайнята"};
+constexpr PanelString kPanelInUse{L"%1 in use", L"Зайнято %1"};
+constexpr PanelString kPanelVramUse{L"GPU memory: %1 of %2 GB",
+                                    L"Відеопам'ять: %1 з %2 ГБ"};
+constexpr PanelString kPanelFamily{L"%1 and all it started",
+                                   L"%1 і все, що він запустив"};
+constexpr PanelString kPanelAcross{L"%1 CPU, %2 memory, %3 GPU",
+                                   L"%1 процесора, %2 пам'яті, %3 відеокарти"};
+constexpr PanelString kPanelOfGb{L"%1 of %2 GB", L"%1 з %2 ГБ"};
+constexpr PanelString kPanelMemoryTotal{L"%1 GB total, %2 GB free",
+                                        L"Усього %1 ГБ, вільно %2 ГБ"};
+constexpr PanelString kPanelPeak{L"Peak in a minute: %1",
+                                 L"Пік за хвилину: %1"};
+constexpr PanelString kPanelShortPeak{L"Peak: %1", L"Пік: %1"};
+constexpr PanelString kPanelPeakPair{L"%1 and %2 °C", L"%1 і %2 °C"};
+constexpr PanelString kPanelAbove{L"Above %1 °C for %2 s",
+                                  L"Понад %1 °C уже %2 с"};
+constexpr PanelString kPanelAboveLong{L"Above %1 °C for over a minute",
+                                      L"Понад %1 °C довше хвилини"};
+constexpr PanelString kPanelClock{L"%1, %2 GHz", L"%1, %2 ГГц"};
+constexpr PanelString kPanelFan{L"%1, fan %2 rpm", L"%1, вентилятор %2 об/хв"};
+constexpr PanelString kPanelTotal{L"Total, %", L"Усього, %"};
+constexpr PanelString kPanelTemperatureLine{L"Temperature, °C",
+                                            L"Температура, °C"};
+constexpr PanelString kPanelMemoryLine{L"Memory in use, %",
+                                       L"Зайнята пам'ять, %"};
+constexpr PanelString kPanelDiskLine{L"Activity of disk %1, %",
+                                     L"Активність диска %1, %"};
+constexpr PanelString kPanelApp{L"App", L"Програма"};
+constexpr PanelString kPanelTemperature{L"Temperature", L"Температура"};
+constexpr PanelString kPanelActivity{L"Activity", L"Активність"};
+constexpr PanelString kPanelAndSystem{L"%1 and the system", L"%1 і система"};
+constexpr PanelString kPanelSystem{L"System", L"Система"};
+constexpr PanelString kPanelFinished{L"Finished apps", L"Завершені програми"};
+constexpr PanelString kPanelInterrupts{L"Device handling",
+                                       L"Обслуговування пристроїв"};
+constexpr PanelString kPanelShared{L"Windows and shared memory",
+                                   L"Windows і спільна пам'ять"};
+constexpr PanelString kPanelDiskSpeed{L"Write %1 MB/s, read %2 MB/s",
+                                      L"Запис %1 МБ/с, читання %2 МБ/с"};
+constexpr PanelString kPanelDiskBusy{L"Disk %1 is busy %2 of the time",
+                                     L"Диск %1 зайнятий роботою %2 часу"};
+constexpr PanelString kPanelFree{L"%1 of %2 GB free", L"вільно %1 із %2 ГБ"};
+constexpr PanelString kPanelNone{L"none", L"немає"};
+constexpr PanelString kPanelDiskLeader{
+    L"Looks like %1 uses the disk most. ",
+    L"Схоже, найбільше з диском працює %1. "};
+constexpr PanelString kPanelDiskNote{
+    L"Windows shows the exact speed of each app only to an administrator.",
+    L"Точну швидкість по програмах Windows показує лише адміністратору."};
+constexpr PanelString kPanelNoApps{L"The list of apps could not be read.",
+                                   L"Не вдалося прочитати список програм."};
+constexpr PanelString kPanelExpanded{L"expanded", L"розгорнуто"};
+constexpr PanelString kPanelCollapsed{L"collapsed", L"згорнуто"};
+constexpr PanelString kPanelMb{L"%1 MB", L"%1 МБ"};
+constexpr PanelString kPanelGb{L"%1 GB", L"%1 ГБ"};
+constexpr PanelString kPanelNetUnits[2][2] = {
+    {{L"KB/s", L"КБ/с"}, {L"MB/s", L"МБ/с"}},
+    {{L"Kbps", L"Кбіт/с"}, {L"Mbps", L"Мбіт/с"}}};
+constexpr PanelPlural kPanelProcesses{L"%1 process", L"%1 processes",
+                                      L"%1 процес", L"%1 процеси",
+                                      L"%1 процесів"};
+constexpr PanelPlural kPanelMoreApps{L"%1 more app", L"%1 more apps",
+                                     L"Ще %1 програма", L"Ще %1 програми",
+                                     L"Ще %1 програм"};
+
+bool PanelInUkrainian() {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_UKRAINIAN;
+}
+std::wstring PanelDecimalSeparator() {
+    wchar_t text[8]{};
+    return GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, text,
+                           static_cast<int>(std::size(text))) > 1
+               ? text
+               : L".";
+}
+
+// The language and number format of one panel.
+struct PanelFormat {
+    bool ukrainian = false;
+    std::wstring decimal = L".";
+
+    std::wstring operator()(PanelString text,
+                            std::initializer_list<std::wstring> values = {})
+        const {
+        std::wstring result;
+        for (PCWSTR c = ukrainian ? text.uk : text.en; *c; ++c) {
+            size_t index = c[0] == L'%' ? static_cast<size_t>(c[1] - L'1') : 9;
+            if (index < values.size()) {
+                result += values.begin()[index];
+                ++c;
+            } else {
+                result += *c;
+            }
+        }
+        return result;
+    }
+    std::wstring Count(PanelPlural text, size_t count) const {
+        size_t tens = count % 100, ones = count % 10;
+        PCWSTR uk = ones == 1 && tens != 11                 ? text.ukOne
+                    : ones >= 2 && ones <= 4 &&
+                              (tens < 12 || tens > 14)      ? text.ukFew
+                                                            : text.ukMany;
+        return (*this)({count == 1 ? text.one : text.many, uk},
+                       {std::to_wstring(count)});
+    }
+    std::wstring Number(double value, int decimals) const {
+        auto text = FormatFixed(value, decimals);
+        if (auto dot = text.find(L'.'); dot != std::wstring::npos)
+            text.replace(dot, 1, decimal);
+        return text;
+    }
+    std::wstring Percent(double value) const {
+        return Number(value, std::llround(value * 10) == 0 ? 0 : 1) + L"%";
+    }
+    std::wstring Memory(double mb) const {
+        return mb >= 1000 ? (*this)(kPanelGb, {Number(mb / 1024, 1)})
+                          : (*this)(kPanelMb, {mb < .5 ? L"<1" : Number(mb, 0)});
+    }
+};
+
+// ----- Panel tree ------------------------------------------------------------
+// Every brush is a named resource: a theme change recolors it in place. The
+// objects come from the XAML parser, so none of them carries code of this mod.
+constexpr PCWSTR kPanelXaml = LR"(<Grid
+xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
+<Grid.Resources>
+<AcrylicBrush x:Key='Material' BackgroundSource='Backdrop' TintOpacity='0.94' TintLuminosityOpacity='0.94'/>
+<SolidColorBrush x:Key='Edge'/><SolidColorBrush x:Key='Layer'/><SolidColorBrush x:Key='Divider'/>
+<SolidColorBrush x:Key='Text1'/><SolidColorBrush x:Key='Text2'/>
+<SolidColorBrush x:Key='Hover'/><SolidColorBrush x:Key='HoverEdge'/><SolidColorBrush x:Key='Selected'/>
+<SolidColorBrush x:Key='Accent'/><SolidColorBrush x:Key='AppFill'/><SolidColorBrush x:Key='TotalFill'/>
+<SolidColorBrush x:Key='Lines'/><SolidColorBrush x:Key='Thumb'/>
+<SolidColorBrush x:Key='Warm'/><SolidColorBrush x:Key='Critical'/><SolidColorBrush x:Key='OnCritical'/>
+<Style x:Key='Presenter' TargetType='FlyoutPresenter'>
+<Setter Property='Background' Value='{StaticResource Material}'/>
+<Setter Property='BorderBrush' Value='{StaticResource Edge}'/>
+<Setter Property='BorderThickness' Value='1'/><Setter Property='CornerRadius' Value='8'/>
+<Setter Property='Padding' Value='0'/><Setter Property='MinWidth' Value='0'/><Setter Property='MinHeight' Value='0'/>
+<Setter Property='MaxWidth' Value='600'/><Setter Property='MaxHeight' Value='540'/>
+<Setter Property='IsTabStop' Value='False'/>
+<Setter Property='ScrollViewer.VerticalScrollMode' Value='Disabled'/>
+<Setter Property='ScrollViewer.VerticalScrollBarVisibility' Value='Disabled'/>
+<Setter Property='ScrollViewer.HorizontalScrollMode' Value='Disabled'/>
+<Setter Property='ScrollViewer.HorizontalScrollBarVisibility' Value='Disabled'/>
+</Style>
+<Style x:Key='Small' TargetType='TextBlock'>
+<Setter Property='FontFamily' Value='Segoe UI Variable Text, Segoe UI'/>
+<Setter Property='FontSize' Value='12'/><Setter Property='LineHeight' Value='16'/>
+<Setter Property='LineStackingStrategy' Value='BlockLineHeight'/>
+<Setter Property='Foreground' Value='{StaticResource Text2}'/>
+<Setter Property='TextWrapping' Value='NoWrap'/><Setter Property='TextTrimming' Value='CharacterEllipsis'/>
+<Setter Property='VerticalAlignment' Value='Center'/>
+<Setter Property='IsTextScaleFactorEnabled' Value='False'/>
+<Setter Property='Typography.NumeralAlignment' Value='Tabular'/>
+</Style>
+<Style x:Key='Body' TargetType='TextBlock' BasedOn='{StaticResource Small}'>
+<Setter Property='FontSize' Value='14'/><Setter Property='LineHeight' Value='20'/>
+<Setter Property='Foreground' Value='{StaticResource Text1}'/>
+</Style>
+<Style x:Key='Title' TargetType='TextBlock' BasedOn='{StaticResource Body}'>
+<Setter Property='FontFamily' Value='Segoe UI Variable Display, Segoe UI'/>
+<Setter Property='FontSize' Value='20'/><Setter Property='LineHeight' Value='28'/>
+<Setter Property='FontWeight' Value='SemiBold'/>
+</Style>
+<Style x:Key='Glyph' TargetType='TextBlock' BasedOn='{StaticResource Small}'>
+<Setter Property='FontFamily' Value='Segoe Fluent Icons, Segoe MDL2 Assets'/>
+<Setter Property='AutomationProperties.AccessibilityView' Value='Raw'/>
+</Style>
+<ControlTemplate x:Key='Flat' TargetType='ButtonBase'>
+<Grid Background='{TemplateBinding Background}' CornerRadius='4'>
+<VisualStateManager.VisualStateGroups>
+<VisualStateGroup x:Name='CommonStates'>
+<VisualState x:Name='Normal'/>
+<VisualState x:Name='PointerOver'><VisualState.Setters><Setter Target='Fill.Opacity' Value='1'/></VisualState.Setters></VisualState>
+<VisualState x:Name='Pressed'><VisualState.Setters><Setter Target='Fill.Opacity' Value='1'/></VisualState.Setters></VisualState>
+<VisualState x:Name='Disabled'/>
+</VisualStateGroup>
+<VisualStateGroup x:Name='CheckStates'>
+<VisualState x:Name='Checked'><VisualState.Setters><Setter Target='Chosen.Opacity' Value='1'/></VisualState.Setters></VisualState>
+<VisualState x:Name='Unchecked'/><VisualState x:Name='Indeterminate'/>
+</VisualStateGroup>
+</VisualStateManager.VisualStateGroups>
+<Border x:Name='Fill' Background='{StaticResource Hover}' BorderBrush='{StaticResource HoverEdge}' BorderThickness='1' CornerRadius='4' Opacity='0'/>
+<Border x:Name='Chosen' Background='{StaticResource Selected}' CornerRadius='4' Opacity='0'>
+<Rectangle Width='3' Height='16' RadiusX='1.5' RadiusY='1.5' Fill='{StaticResource Accent}' HorizontalAlignment='Left' VerticalAlignment='Center'/>
+</Border>
+<ContentPresenter Margin='{TemplateBinding Padding}' HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='{TemplateBinding VerticalContentAlignment}'/>
+</Grid>
+</ControlTemplate>
+<Style x:Key='FlatButton' TargetType='ButtonBase'>
+<Setter Property='Template' Value='{StaticResource Flat}'/>
+<Setter Property='Background' Value='Transparent'/>
+<Setter Property='MinWidth' Value='0'/><Setter Property='MinHeight' Value='0'/>
+<Setter Property='HorizontalAlignment' Value='Stretch'/>
+<Setter Property='HorizontalContentAlignment' Value='Stretch'/>
+<Setter Property='VerticalContentAlignment' Value='Center'/>
+<Setter Property='UseSystemFocusVisuals' Value='True'/>
+<Setter Property='FocusVisualMargin' Value='0'/>
+</Style>
+<DataTemplate x:Key='Alarm'>
+<Border Background='{StaticResource Critical}' CornerRadius='9' Padding='8,1,8,1' HorizontalAlignment='Right' VerticalAlignment='Center' Visibility='Collapsed'>
+<TextBlock Style='{StaticResource Small}' FontWeight='SemiBold' Foreground='{StaticResource OnCritical}'/>
+</Border>
+</DataTemplate>
+<DataTemplate x:Key='Resource'>
+<RadioButton Style='{StaticResource FlatButton}' GroupName='TaskbarSystemInfoPanel' Height='90' Padding='14,10,12,6' VerticalContentAlignment='Top'>
+<StackPanel>
+<TextBlock x:Name='Label' Style='{StaticResource Small}' Foreground='{StaticResource Text1}' Height='16'/>
+<Grid x:Name='Reading' Height='28'>
+<TextBlock x:Name='Value' Style='{StaticResource Title}'/>
+<TextBlock x:Name='Side' Style='{StaticResource Small}' HorizontalAlignment='Right' Margin='0,1,0,-1' MaxWidth='94' LineHeight='14' TextWrapping='Wrap' TextAlignment='Right'/>
+</Grid>
+<Canvas x:Name='Mini' Width='142' Height='22' Margin='0,4,0,0' HorizontalAlignment='Left'>
+<Path x:Name='Area' Fill='{StaticResource TotalFill}'/>
+<Rectangle Canvas.Top='21' Width='142' Height='1' Fill='{StaticResource Lines}'/>
+<Path x:Name='Line' Stroke='{StaticResource Accent}' StrokeThickness='1.5' StrokeLineJoin='Round'/>
+</Canvas>
+</StackPanel>
+</RadioButton>
+</DataTemplate>
+<DataTemplate x:Key='Row'>
+<Button Style='{StaticResource FlatButton}' Height='32' Padding='8,0,8,0' AllowFocusOnInteraction='False'>
+<Grid>
+<Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<Grid x:Name='IconBox' Width='26' Height='16'>
+<Image x:Name='Icon' Width='16' Height='16' HorizontalAlignment='Left'/>
+<Path x:Name='Outline' Stroke='{StaticResource Text2}' HorizontalAlignment='Left' Data='M3.5,2.5H12.5A2,2,0,0,1,14.5,4.5V11.5A2,2,0,0,1,12.5,13.5H3.5A2,2,0,0,1,1.5,11.5V4.5A2,2,0,0,1,3.5,2.5ZM1.5,6H14.5'/>
+</Grid>
+<TextBlock Grid.Column='1' Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
+<TextBlock x:Name='Second' Grid.Column='2' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Main' Grid.Column='3' Style='{StaticResource Body}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Chevron' Margin='0,-2,0,2' Grid.Column='4' Style='{StaticResource Glyph}' FontSize='10' HorizontalAlignment='Center'/>
+</Grid>
+</Button>
+</DataTemplate>
+<DataTemplate x:Key='Part'>
+<Grid Height='24' Padding='34,0,8,0'>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<TextBlock Style='{StaticResource Small}' Foreground='{StaticResource Text1}'><Run x:Name='Label'/><Run x:Name='Note' Foreground='{StaticResource Text2}'/></TextBlock>
+<TextBlock x:Name='Second' Grid.Column='1' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Main' Grid.Column='2' Style='{StaticResource Small}' Foreground='{StaticResource Text1}' HorizontalAlignment='Right'/>
+</Grid>
+</DataTemplate>
+<DataTemplate x:Key='Drive'>
+<Grid Height='52' Margin='8,0,8,0' BorderBrush='{StaticResource Divider}'>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<StackPanel VerticalAlignment='Center'>
+<TextBlock Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
+<Border Width='150' Height='4' CornerRadius='2' Margin='0,3,0,0' HorizontalAlignment='Left' Background='{StaticResource Lines}'>
+<Border x:Name='Used' CornerRadius='2' HorizontalAlignment='Left' Background='{StaticResource Accent}'/>
+</Border>
+</StackPanel>
+<TextBlock x:Name='Second' Grid.Column='1' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='Main' Grid.Column='2' Style='{StaticResource Body}' FontWeight='SemiBold' HorizontalAlignment='Right'/>
+</Grid>
+</DataTemplate>
+</Grid.Resources>
+<Grid.ColumnDefinitions><ColumnDefinition Width='184'/><ColumnDefinition/></Grid.ColumnDefinitions>
+<Grid Padding='8'>
+<Grid.RowDefinitions><RowDefinition/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
+<ScrollViewer IsTabStop='False' VerticalScrollBarVisibility='Hidden'>
+<StackPanel x:Name='Rail' Spacing='4' TabFocusNavigation='Once'>
+<Grid x:Name='VramRow' Height='24' Padding='14,0,12,0'>
+<TextBlock x:Name='VramLabel' Style='{StaticResource Small}'/>
+<TextBlock x:Name='Vram' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+</Grid>
+<Grid x:Name='NetworkRow' Height='24' Padding='14,0,12,0'>
+<TextBlock x:Name='NetworkLabel' Style='{StaticResource Small}'/>
+<TextBlock x:Name='Network' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+</Grid>
+</StackPanel>
+</ScrollViewer>
+<StackPanel Grid.Row='1' Spacing='4' Margin='0,4,0,0'>
+<Button x:Name='TaskManager' Style='{StaticResource FlatButton}' Height='32' Padding='14,0,12,0'>
+<StackPanel Orientation='Horizontal' Spacing='10'><TextBlock Style='{StaticResource Glyph}' FontSize='16' Text='&#xE9D9;'/><TextBlock x:Name='TaskManagerLabel' Style='{StaticResource Small}'/></StackPanel>
+</Button>
+<Button x:Name='Move' Style='{StaticResource FlatButton}' Height='32' Padding='14,0,12,0'>
+<StackPanel Orientation='Horizontal' Spacing='10'><TextBlock Style='{StaticResource Glyph}' FontSize='16' Text='&#xE7C2;'/><TextBlock x:Name='MoveLabel' Style='{StaticResource Small}'/></StackPanel>
+</Button>
+</StackPanel>
+</Grid>
+<Border Grid.Column='1' Background='{StaticResource Layer}' BorderBrush='{StaticResource Divider}' BorderThickness='1,0,0,0' CornerRadius='0,7,7,0' Padding='16,14,16,8'>
+<StackPanel>
+<TextBlock x:Name='Heading' Style='{StaticResource Title}' Height='28' AutomationProperties.HeadingLevel='Level1'/>
+<TextBlock x:Name='Summary' Style='{StaticResource Body}' Foreground='{StaticResource Text2}' Height='20'/>
+<Grid Width='354' Height='16' Margin='0,12,0,0' ColumnSpacing='12' HorizontalAlignment='Left'>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+<TextBlock x:Name='Hardware' Style='{StaticResource Small}'/>
+<TextBlock x:Name='Peak' Grid.Column='1' Style='{StaticResource Small}'/>
+</Grid>
+<Canvas Width='354' Height='112' Margin='0,6,0,0' HorizontalAlignment='Left'>
+<Rectangle Canvas.Top='1' Width='354' Height='1' Fill='{StaticResource Lines}'/>
+<Rectangle Canvas.Top='56' Width='354' Height='1' Fill='{StaticResource Lines}'/>
+<Rectangle Canvas.Top='111' Width='354' Height='1' Fill='{StaticResource Lines}'/>
+<Path x:Name='TotalArea' Fill='{StaticResource TotalFill}'/>
+<Path x:Name='AppArea' Fill='{StaticResource AppFill}'/>
+<Path x:Name='AppLine' Stroke='{StaticResource Accent}' StrokeThickness='1' StrokeLineJoin='Round'/>
+<Path x:Name='TotalLine' Stroke='{StaticResource Accent}' StrokeThickness='1.5' StrokeLineJoin='Round'/>
+<Path x:Name='TemperatureLine' Stroke='{StaticResource Text2}' StrokeThickness='1.25' StrokeDashArray='2.4,2.4'/>
+<Path x:Name='HotLine' Stroke='{StaticResource Critical}' StrokeThickness='2' StrokeDashArray='1.5,1.5'/>
+<TextBlock x:Name='Axis100' Canvas.Left='362' Canvas.Top='-7' Style='{StaticResource Small}' Text='100'/>
+<TextBlock x:Name='Axis50' Canvas.Left='362' Canvas.Top='48' Style='{StaticResource Small}' Text='50'/>
+<TextBlock Canvas.Left='362' Canvas.Top='103' Style='{StaticResource Small}' Text='0'/>
+<Rectangle x:Name='LimitMark' Canvas.Left='352' Width='8' Height='1.5' Fill='{StaticResource Critical}'/>
+<TextBlock x:Name='LimitLabel' Canvas.Left='362' Style='{StaticResource Small}' Foreground='{StaticResource Critical}'/>
+</Canvas>
+<StackPanel Orientation='Horizontal' Spacing='16' Height='16' Margin='0,6,0,0'>
+<StackPanel Orientation='Horizontal' Spacing='6'><Rectangle Width='14' Height='2' Fill='{StaticResource Accent}'/><TextBlock x:Name='TotalLegend' Style='{StaticResource Small}'/></StackPanel>
+<StackPanel x:Name='AppLegendBox' Orientation='Horizontal' Spacing='6'><Border Width='10' Height='10' CornerRadius='2' Background='{StaticResource AppFill}' BorderBrush='{StaticResource Accent}' BorderThickness='1'/><TextBlock x:Name='AppLegend' Style='{StaticResource Small}' MaxWidth='136'/></StackPanel>
+<StackPanel x:Name='TemperatureLegendBox' Orientation='Horizontal' Spacing='6'><Line X2='15' Y1='1' Y2='1' VerticalAlignment='Center' Stroke='{StaticResource Text2}' StrokeThickness='2' StrokeDashArray='2,1'/><TextBlock x:Name='TemperatureLegend' Style='{StaticResource Small}'/></StackPanel>
+</StackPanel>
+<Grid Height='28' Margin='0,8,0,0'>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
+<TextBlock x:Name='NameColumn' Style='{StaticResource Small}'/>
+<TextBlock x:Name='SecondColumn' Grid.Column='1' Style='{StaticResource Small}' HorizontalAlignment='Right'/>
+<TextBlock x:Name='MainColumn' Grid.Column='2' Style='{StaticResource Small}' FontWeight='SemiBold' Foreground='{StaticResource Text1}' HorizontalAlignment='Right'/>
+</Grid>
+<Grid x:Name='ListArea' Margin='-8,0,-14,0' Background='Transparent'>
+<ScrollViewer x:Name='List' IsTabStop='False' VerticalScrollBarVisibility='Hidden'>
+<StackPanel x:Name='Rows' Margin='0,0,6,0' TabFocusNavigation='Once'/>
+</ScrollViewer>
+<Path x:Name='Loading' Fill='{StaticResource Selected}' Data='M8,8h16v16h-16zM34,12h130v8h-130zM8,40h16v16h-16zM34,44h104v8h-104zM8,72h16v16h-16zM34,76h120v8h-120zM8,104h16v16h-16zM34,108h92v8h-92z'/>
+<TextBlock x:Name='NoApps' Style='{StaticResource Small}' Margin='8,8,0,0' VerticalAlignment='Top'/>
+<Rectangle x:Name='Thumb' Width='2' RadiusX='1' RadiusY='1' HorizontalAlignment='Right' VerticalAlignment='Top' Fill='{StaticResource Thumb}' IsHitTestVisible='False'/>
+</Grid>
+<Border x:Name='RestBox' Margin='-8,0,-8,0' Padding='0,3,0,0' BorderBrush='{StaticResource Divider}' BorderThickness='0,1,0,0'>
+<StackPanel x:Name='Rest'/>
+</Border>
+<TextBlock x:Name='DiskNote' Style='{StaticResource Small}' Width='354' Margin='0,12,0,0' HorizontalAlignment='Left' TextWrapping='Wrap'/>
+</StackPanel>
+</Border>
+</Grid>)";
+
+enum class PanelPage { Cpu, Memory, Disk, Gpu };
+constexpr double kPanelWidth = 600.0;
+constexpr double kPanelHeight = 540.0;
+constexpr double kPanelGap = 12.0;  // To the taskbar and the screen edges.
+constexpr double kPanelTopHeight = 266.0;  // Everything above the list.
+constexpr double kPanelGraphWidth = 354;
+constexpr double kPanelRowHeight = 32.0;
+constexpr double kPanelPartHeight = 24.0;
+constexpr double kPanelDriveHeight = 52.0;
+constexpr size_t kPanelParts = 5;
+constexpr double kPanelLeaderLoad = 3.0;  // Percent worth naming an app for.
+constexpr auto kPanelOrderInterval = std::chrono::seconds(5);
+constexpr PCWSTR kPanelRestKey = L"\1rest";
+
+// Rows of all kinds; a kind without some of the parts leaves them empty.
+struct PanelRowView {
+    std::wstring key;
+    std::wstring narrator;
+    FrameworkElement root{nullptr}, iconBox{nullptr}, used{nullptr};
+    Image icon{nullptr};
+    XamlPath outline{nullptr};
+    Documents::Run label{nullptr}, note{nullptr};
+    TextBlock second{nullptr}, main{nullptr}, chevron{nullptr};
+};
+struct PanelRowText {
+    std::wstring label{}, note{}, second{}, main{};
+    PCWSTR chevron = L"";
+    bool strong = true, muted = false, selected = false, enabled = true;
+    const std::wstring* icon = nullptr;
+    std::wstring narrator{};
+};
+struct PanelResource {
+    RadioButton button{nullptr};
+    TextBlock label{nullptr}, value{nullptr}, side{nullptr};
+    Border alarm{nullptr};
+    Canvas mini{nullptr};
+    XamlPath area{nullptr}, line{nullptr};
+    std::wstring narrator;
+};
+// Icons are read by one short-lived thread, joined when the panel closes.
+struct PanelIconJob {
+    std::vector<std::wstring> paths;
+    int size = 16;
+    std::vector<std::vector<uint32_t>> pixels;  // Premultiplied; empty = none.
+    std::atomic<bool> stop{false}, done{false};
+    std::thread thread;
+};
+
+struct WidgetPanel {
+    HWND window = nullptr;  // Null for the main widget: its taskbar can change.
+    Grid host{nullptr};
+    Button button{nullptr};
+    Flyout flyout{nullptr};
+    Grid content{nullptr};
+    DispatcherTimer timer{nullptr};
+    std::vector<std::function<void()>> revokers;  // Every handler we added.
+    PanelFormat text;
+    std::array<PanelResource, 4> resources;
+    Border vramAlarm{nullptr};
+    std::vector<std::unique_ptr<PanelRowView>> rows, parts, drives;
+    std::unique_ptr<PanelRowView> restRow, sharedRow;
+    StackPanel partList{nullptr};
+    std::vector<UIElement> shown;  // The children of the list, in order.
+    double listHeight = 0, contentHeight = 0;
+    double height = 0;
+    std::wstring hardware;  // The two captions above the graph, as fitted.
+
+    bool open = false;
+    uint32_t epoch = 0;
+    SampleTime openedAt{}, closedAt{}, renderedAt{};
+    std::shared_ptr<const PanelData> renderedData;
+    PanelPage page = PanelPage::Cpu;
+    std::wstring selected;  // The app that is open.
+    bool all = false;       // The rest of the apps is open.
+    bool pointerOver = false;
+    std::vector<std::wstring> order;
+    size_t mainCount = 0;
+    SampleTime orderAt{}, leaderAt{};
+    PanelPage orderPage = PanelPage::Cpu, leaderPage = PanelPage::Cpu;
+    std::wstring leader;
+    AlertLevel vramLevel = AlertLevel::Normal;
+
+    std::shared_ptr<const ModSettings> paletteSettings;
+    bool light = false, contrast = false;
+    std::unordered_map<std::wstring, ImageSource> icons;
+    std::unique_ptr<PanelIconJob> iconJob;
+    double iconScale = 0;
+};
+// Closing requests from other places and threads: a panel opened under an
+// older epoch closes itself.
+std::atomic<uint32_t> g_panelEpoch{0};
+std::mutex g_openPanelMutex;
+WidgetPanel* g_openPanel = nullptr;  // Owner of the sampler; never followed.
+
+template <typename Action>
+void PanelGuard(PCWSTR what, Action&& action) noexcept {
+    try {
+        action();
+    } catch (...) {
+        Wh_Log(L"Details panel: %s failed: %08X", what,
+               static_cast<unsigned>(winrt::to_hresult()));
+    }
+}
+template <typename T = TextBlock>
+T PanelPart(const WidgetPanel& p, PCWSTR name) {
+    return p.content.FindName(name).as<T>();
+}
+SolidColorBrush PanelBrush(const WidgetPanel& p, PCWSTR name) {
+    return p.content.Resources().Lookup(box_value(name)).as<SolidColorBrush>();
+}
+FrameworkElement LoadPanelTemplate(const WidgetPanel& p, PCWSTR name) {
+    return p.content.Resources()
+        .Lookup(box_value(name))
+        .as<DataTemplate>()
+        .LoadContent()
+        .as<FrameworkElement>();
+}
+void ShowPanelPart(UIElement element, bool visible) {
+    auto value = visible ? Visibility::Visible : Visibility::Collapsed;
+    if (element.Visibility() != value)
+        element.Visibility(value);
+}
+void SetPanelRun(Documents::Run run, const std::wstring& text) {
+    if (run.Text() != text)
+        run.Text(text);
+}
+void SetPanelNarrator(UIElement element,
+                      std::wstring& current,
+                      std::wstring text) {
+    if (current != text) {
+        Automation::AutomationProperties::SetName(element, text);
+        current = std::move(text);
+    }
+}
+
+// ----- Panel colors ----------------------------------------------------------
+void UpdatePanelPalette(WidgetPanel& p,
+                        const std::shared_ptr<const ModSettings>& settings) {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    bool high = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast),
+                                      &contrast, 0) &&
+                (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    bool light = p.button.ActualTheme() == ElementTheme::Light;
+    if (p.paletteSettings == settings && p.light == light &&
+        p.contrast == high && !high)
+        return;
+    p.paletteSettings = settings;
+    p.light = light;
+    p.contrast = high;
+    p.content.RequestedTheme(light ? ElementTheme::Light : ElementTheme::Dark);
+
+    struct Entry {
+        PCWSTR name;
+        uint32_t dark, light;
+        int system;
+    };
+    static constexpr Entry kColors[] = {
+        {L"Edge", 0x59000000, 0x17000000, COLOR_WINDOWTEXT},
+        {L"Layer", 0x0BFFFFFF, 0x9EFFFFFF, COLOR_WINDOW},
+        {L"Divider", 0x15FFFFFF, 0x13000000, COLOR_WINDOWTEXT},
+        {L"Text1", 0xFFFFFFFF, 0xE4000000, COLOR_WINDOWTEXT},
+        {L"Text2", 0xC5FFFFFF, 0x9E000000, COLOR_WINDOWTEXT},
+        {L"Hover", 0x0BFFFFFF, 0x08000000, COLOR_WINDOW},
+        {L"HoverEdge", 0, 0, COLOR_HIGHLIGHT},
+        {L"Selected", 0x16FFFFFF, 0x0D000000, COLOR_WINDOW},
+        {L"Accent", 0xFF60CDFF, 0xFF005FB8, COLOR_HIGHLIGHT},
+        {L"AppFill", 0x6B60CDFF, 0x5C005FB8, COLOR_HIGHLIGHT},
+        {L"TotalFill", 0x2160CDFF, 0x1C005FB8, COLOR_WINDOW},
+        {L"Lines", 0x1AFFFFFF, 0x17000000, COLOR_WINDOWTEXT},
+        {L"Thumb", 0x8BFFFFFF, 0x72000000, COLOR_WINDOWTEXT},
+        {L"Warm", 0xFFFFB900, 0xFF8A4B00, COLOR_HOTLIGHT},
+        {L"Critical", 0xFFFF99A4, 0xFFC42B1C, COLOR_HIGHLIGHT},
+        {L"OnCritical", 0xE4000000, 0xFFFFFFFF, COLOR_HIGHLIGHTTEXT},
+    };
+    auto unpack = [](uint32_t c) {
+        return MakeColor(static_cast<uint8_t>(c >> 24),
+                         static_cast<uint8_t>(c >> 16),
+                         static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c));
+    };
+    for (const auto& entry : kColors) {
+        PanelBrush(p, entry.name)
+            .Color(high ? ColorFromColorRef(GetSysColor(entry.system))
+                        : unpack(light ? entry.light : entry.dark));
+    }
+    auto material = p.content.Resources()
+                        .Lookup(box_value(L"Material"))
+                        .as<AcrylicBrush>();
+    auto back = high ? ColorFromColorRef(GetSysColor(COLOR_WINDOW))
+                     : unpack(light ? 0xFFF3F3F3 : 0xFF272729);
+    material.TintColor(back);
+    material.FallbackColor(back);
+    material.AlwaysUseFallback(high);
+    if (high || settings->adaptiveColors)
+        return;
+    // The user's own graph and alert colors apply here too.
+    auto custom = [&](PCWSTR name, const std::wstring& value) {
+        auto brush = PanelBrush(p, name);
+        if (auto color = ParseColor(value))
+            brush.Color(*color);
+        return brush.Color();
+    };
+    auto accent = custom(L"Accent", settings->graphColor);
+    for (PCWSTR name : {L"AppFill", L"TotalFill"}) {
+        auto brush = PanelBrush(p, name);
+        brush.Color(
+            MakeColor(brush.Color().A, accent.R, accent.G, accent.B));
+    }
+    custom(L"Warm", settings->warningColor);
+    auto critical = custom(L"Critical", settings->criticalColor);
+    bool bright =
+        critical.R * 299 + critical.G * 587 + critical.B * 114 > 140000;
+    PanelBrush(p, L"OnCritical")
+        .Color(unpack(bright ? 0xE4000000 : 0xFFFFFFFF));
+}
+
+// ----- Panel icons -----------------------------------------------------------
+std::vector<uint32_t> ReadPanelIcon(const std::wstring& path, int size) {
+    // Local files only: a sleeping network drive must not delay closing.
+    if (path.size() < 3 || path[1] != L':' ||
+        GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_REMOTE)
+        return {};
+    struct Resources {
+        HICON icon = nullptr;
+        HDC dc = nullptr;
+        HBITMAP bitmap = nullptr;
+        HGDIOBJ previous = nullptr;
+        ~Resources() {
+            if (previous)
+                SelectObject(dc, previous);
+            if (bitmap)
+                DeleteObject(bitmap);
+            if (dc)
+                DeleteDC(dc);
+            if (icon)
+                DestroyIcon(icon);
+        }
+    } gdi;
+    if (SHDefExtractIconW(path.c_str(), 0, 0, &gdi.icon, nullptr,
+                          static_cast<UINT>(size)) != S_OK ||
+        !gdi.icon)
+        return {};
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    gdi.dc = CreateCompatibleDC(nullptr);
+    gdi.bitmap =
+        CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!gdi.dc || !gdi.bitmap || !bits)
+        return {};
+    gdi.previous = SelectObject(gdi.dc, gdi.bitmap);
+    auto* pixels = static_cast<uint32_t*>(bits);
+    size_t count = static_cast<size_t>(size) * size;
+    auto draw = [&](UINT flags) {
+        std::fill_n(pixels, count, 0);
+        bool drawn = DrawIconEx(gdi.dc, 0, 0, gdi.icon, size, size, 0, nullptr,
+                                flags);
+        GdiFlush();
+        return drawn;
+    };
+    if (!draw(DI_NORMAL))
+        return {};
+    std::vector<uint32_t> result(pixels, pixels + count);
+    if (std::none_of(result.begin(), result.end(),
+                     [](uint32_t c) { return c >> 24; })) {
+        // An old icon without an alpha channel: black in its mask is opaque.
+        if (!draw(DI_MASK))
+            return {};
+        for (size_t i = 0; i < count; ++i)
+            result[i] =
+                pixels[i] & 0xFFFFFF ? 0 : (result[i] | 0xFF000000);
+    }
+    return result;
+}
+void StopPanelIcons(WidgetPanel& p) {
+    if (!p.iconJob)
+        return;
+    p.iconJob->stop = true;
+    if (p.iconJob->thread.joinable()) {
+        // Milliseconds, unless the file is on a disk that has to wake up.
+        HANDLE thread = p.iconJob->thread.native_handle();
+        while (WaitForSingleObject(thread, 100) == WAIT_TIMEOUT)
+            CancelSynchronousIo(thread);
+        p.iconJob->thread.join();
+    }
+    p.iconJob.reset();
+}
+void UpdatePanelIcons(WidgetPanel& p) {
+    if (p.iconJob && p.iconJob->done) {
+        auto& job = *p.iconJob;
+        for (size_t i = 0; i < job.pixels.size(); ++i) {
+            ImageSource source{nullptr};
+            if (!job.pixels[i].empty()) {
+                Imaging::WriteableBitmap bitmap(job.size, job.size);
+                std::memcpy(bitmap.PixelBuffer().data(), job.pixels[i].data(),
+                            job.pixels[i].size() * sizeof(uint32_t));
+                bitmap.Invalidate();
+                source = bitmap;
+            }
+            p.icons.insert_or_assign(job.paths[i], source);
+        }
+        StopPanelIcons(p);
+        p.renderedAt = {};  // Show them on the next tick.
+    }
+    if (p.iconJob)
+        return;
+    std::vector<std::wstring> missing;
+    if (p.renderedData && p.page != PanelPage::Disk) {
+        for (const auto& app : p.renderedData->apps) {
+            bool visible = std::any_of(
+                p.rows.begin(), p.rows.end(),
+                [&](const auto& row) { return row->key == app.key; });
+            if (visible && !app.iconSource.empty() &&
+                !p.icons.contains(app.iconSource) &&
+                std::find(missing.begin(), missing.end(), app.iconSource) ==
+                    missing.end())
+                missing.push_back(app.iconSource);
+        }
+    }
+    if (missing.empty())
+        return;
+    auto job = std::make_unique<PanelIconJob>();
+    job->paths = std::move(missing);
+    job->size = static_cast<int>(std::lround(16 * p.iconScale));
+    job->thread = std::thread([job = job.get()] {
+        PanelGuard(L"reading icons", [&] {
+            for (const auto& path : job->paths) {
+                if (job->stop)
+                    break;
+                job->pixels.push_back(ReadPanelIcon(path, job->size));
+            }
+        });
+        job->done = true;
+    });
+    p.iconJob = std::move(job);
+}
+
+// ----- Panel graphs ----------------------------------------------------------
+using PanelSeries = std::vector<std::pair<SampleTime, std::optional<double>>>;
+
+// The last minute on a fixed 0-100 scale. A missing sample stays a gap.
+PathGeometry PanelGraph(const PanelSeries& series,
+                        SampleTime end,
+                        SampleTime::duration gap,
+                        double width,
+                        double height,
+                        std::optional<double> fillTo = {}) {
+    PathGeometry geometry;
+    PathFigure figure{nullptr};
+    PointCollection points{nullptr};
+    SampleTime previous{};
+    float x = 0;
+    auto finish = [&] {
+        if (figure && fillTo)
+            points.Append({x, static_cast<float>(*fillTo)});
+        figure = nullptr;
+    };
+    for (const auto& [at, value] : series) {
+        double age = std::chrono::duration<double>(end - at).count();
+        if (!value || !std::isfinite(*value) || age > 60 ||
+            at - previous > gap)
+            finish();
+        if (!value || !std::isfinite(*value) || age > 60)
+            continue;
+        previous = at;
+        x = static_cast<float>(std::min(1 - age / 60, 1.0) * width);
+        Point point{x, static_cast<float>(height - 1 -
+                                          std::clamp(*value, 0.0, 100.0) /
+                                              100 * (height - 2))};
+        if (!figure) {
+            PolyLineSegment segment;
+            points = segment.Points();
+            figure = PathFigure();
+            figure.IsClosed(fillTo.has_value());
+            figure.StartPoint(
+                fillTo ? Point{x, static_cast<float>(*fillTo)} : point);
+            figure.Segments().Append(segment);
+            geometry.Figures().Append(figure);
+        }
+        points.Append(point);
+    }
+    finish();
+    return geometry;
+}
+PanelSeries PanelTotalSeries(const std::vector<PanelTotals>& totals,
+                             std::optional<double> PanelTotals::*field) {
+    PanelSeries series;
+    series.reserve(totals.size());
+    for (const auto& sample : totals)
+        series.emplace_back(sample.at, sample.*field);
+    return series;
+}
+
+// ----- Panel content ---------------------------------------------------------
+struct PanelInput {
+    std::shared_ptr<const ModSettings> settings;
+    MetricsSnapshot now;  // The sample the widget shows.
+    std::vector<PanelTotals> totals;
+    std::shared_ptr<const PanelData> data;
+    SampleTime time, end;
+    SampleTime::duration gap;
+    AlertLevel cpu, gpu, ram;
+};
+
+// Replays the last minute, so the release margin holds as in the widget.
+AlertLevel PanelAlert(const std::vector<PanelTotals>& totals,
+                      std::optional<double> PanelTotals::*field,
+                      std::optional<double> value,
+                      double warning,
+                      double critical) {
+    auto level = AlertLevel::Normal;
+    for (const auto& sample : totals)
+        level = sample.*field ? EvaluateAlert(*(sample.*field), warning,
+                                              critical, level, 3.0)
+                              : AlertLevel::Normal;
+    return value ? EvaluateAlert(*value, warning, critical, level, 3.0)
+                 : AlertLevel::Normal;
+}
+
+PanelInput ReadPanelInput() {
+    PanelInput in;
+    in.settings = CurrentSettings();
+    in.time = SampleTime::clock::now();
+    {
+        std::lock_guard lock(g_metricsMutex);
+        if (!g_publishedMetrics.empty())
+            in.now = g_publishedMetrics.back().snapshot;
+    }
+    if (!MetricsSnapshotIsFresh(in.now, *in.settings, in.time))
+        in.now = {};
+    in.totals = PanelTotalsHistory();
+    in.data = LatestPanelData();
+    in.end = in.totals.empty() ? in.time : in.totals.back().at;
+    in.gap =
+        std::chrono::seconds(std::max(5, in.settings->updateInterval * 3));
+    const auto& s = *in.settings;
+    in.cpu = PanelAlert(in.totals, &PanelTotals::cpuTemp, in.now.cpuTemp,
+                        s.cpuWarningTemp, s.cpuCriticalTemp);
+    in.gpu = PanelAlert(in.totals, &PanelTotals::gpuTemp, in.now.gpuTemp,
+                        s.gpuWarningTemp, s.gpuCriticalTemp);
+    in.ram = PanelAlert(in.totals, &PanelTotals::ram,
+                        in.now.ramAvailable ? std::optional(in.now.ram)
+                                            : std::nullopt,
+                        s.memoryWarningPercent, s.memoryCriticalPercent);
+    return in;
+}
+
+// A normal reading is quiet text, a warm one amber text, a hot one a pill.
+void SetPanelReading(const WidgetPanel& p,
+                     TextBlock text,
+                     Border alarm,
+                     AlertLevel level,
+                     const std::wstring& value) {
+    bool hot = level == AlertLevel::Critical;
+    ShowPanelPart(text, !hot);
+    ShowPanelPart(alarm, hot);
+    SetTextIfChanged(hot ? alarm.Child().as<TextBlock>() : text, value);
+    if (!hot) {
+        auto brush =
+            PanelBrush(p, level == AlertLevel::Warning ? L"Warm" : L"Text2");
+        if (text.Foreground() != brush)
+            text.Foreground(brush);
+    }
+}
+
+std::wstring PanelNetwork(const PanelFormat& t,
+                          const MetricsSnapshot& now,
+                          bool bits) {
+    if (!now.netAvailable)
+        return L"-";
+    double step = bits ? 1000.0 : 1024.0;
+    double down = now.netDownBytes * (bits ? 8 : 1) / step;
+    double up = now.netUpBytes * (bits ? 8 : 1) / step;
+    bool mega = std::max(down, up) >= 999.5;  // One unit for both numbers.
+    auto number = [&](double value) {
+        value = mega ? value / step : value;
+        return t.Number(value, mega && value < 99.95 ? 1 : 0);
+    };
+    return L"\u2193 " + number(down) + L" \u2191 " + number(up) + L" " +
+           t(kPanelNetUnits[bits][mega]);
+}
+
+void UpdatePanelRail(WidgetPanel& p, const PanelInput& in) {
+    const auto& t = p.text;
+    const auto& now = in.now;
+    auto last = in.totals.empty() ? PanelTotals{} : in.totals.back();
+    auto percent = [](bool known, double value) {
+        return known ? FormatPercent(value) : std::wstring(L"-");
+    };
+    auto temperature = [&](std::optional<double> value, AlertLevel level) {
+        if (!value)
+            return in.settings->temperatureSource == TemperatureSource::Disabled
+                       ? std::wstring()
+                       : t(kPanelNoSensor);
+        return t(level == AlertLevel::Critical  ? kPanelHot
+                 : level == AlertLevel::Warning ? kPanelWarm
+                                                : kPanelDegrees,
+                 {FormatFixed(*value, 0)});
+    };
+    auto memory = [&](double value, AlertLevel level, std::wstring normal) {
+        return level == AlertLevel::Critical  ? t(kPanelFull)
+               : level == AlertLevel::Warning ? t(kPanelHigh,
+                                                  {FormatPercent(value)})
+                                              : normal;
+    };
+    struct Reading {
+        std::wstring value, side;
+        AlertLevel level;
+        std::optional<double> PanelTotals::*history;
+    } readings[] = {
+        {percent(now.cpuAvailable, now.cpu), temperature(now.cpuTemp, in.cpu),
+         in.cpu, &PanelTotals::cpu},
+        {percent(now.ramAvailable, now.ram),
+         now.ramAvailable
+             ? memory(now.ram, in.ram,
+                      t(kPanelOfGb, {t.Number(now.ramUsedGb, 1),
+                                     t.Number(now.ramTotalGb, 1)}))
+             : L"",
+         in.ram, &PanelTotals::ram},
+        {percent(last.disk.has_value(), last.disk.value_or(0)),
+         last.diskTemp ? temperature(last.diskTemp, AlertLevel::Normal) : L"-",
+         AlertLevel::Normal, &PanelTotals::disk},
+        {percent(now.gpuAvailable, now.gpu), temperature(now.gpuTemp, in.gpu),
+         in.gpu, &PanelTotals::gpu}};
+    for (size_t i = 0; i < p.resources.size(); ++i) {
+        auto& view = p.resources[i];
+        auto& reading = readings[i];
+        SetTextIfChanged(view.value, reading.value);
+        SetPanelReading(p, view.side, view.alarm, reading.level, reading.side);
+        auto series = PanelTotalSeries(in.totals, reading.history);
+        view.area.Data(PanelGraph(series, in.end, in.gap, 142, 22, 22.0));
+        view.line.Data(PanelGraph(series, in.end, in.gap, 142, 22));
+        SetPanelNarrator(view.button, view.narrator,
+                         std::wstring(view.label.Text()) + L", " +
+                             reading.value + L", " + reading.side);
+    }
+
+    p.vramLevel = now.vramAvailable
+                      ? EvaluateAlert(now.vram,
+                                      in.settings->memoryWarningPercent,
+                                      in.settings->memoryCriticalPercent,
+                                      p.vramLevel, 3.0)
+                      : AlertLevel::Normal;
+    // The row is too narrow for the words of a full memory next to its name.
+    SetPanelReading(p, PanelPart(p, L"Vram"), p.vramAlarm, p.vramLevel,
+                    !now.vramAvailable ? L"-"
+                    : p.vramLevel == AlertLevel::Critical
+                        ? FormatPercent(now.vram)
+                        : memory(now.vram, p.vramLevel,
+                                 t(kPanelGb, {t.Number(now.vramUsedGb, 1)})));
+    ShowPanelPart(PanelPart<Grid>(p, L"NetworkRow"), in.settings->showNetwork);
+    if (in.settings->showNetwork)
+        SetTextIfChanged(PanelPart(p, L"Network"),
+                         PanelNetwork(t, now, in.settings->networkBits));
+}
+
+std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name);
+void ClickPanelRow(WidgetPanel& p, std::wstring key);
+
+void FillPanelRow(const WidgetPanel& p, PanelRowView& row, PanelRowText text) {
+    SetPanelRun(row.label, text.label);
+    SetPanelRun(row.note, text.note.empty() ? L"" : L"\u2002" + text.note);
+    SetTextIfChanged(row.second, text.second);
+    SetTextIfChanged(row.main, text.main);
+    auto button = row.root.try_as<Button>();
+    if (!button)
+        return;
+    SetTextIfChanged(row.chevron, text.chevron);
+    auto brush = PanelBrush(p, text.muted ? L"Text2" : L"Text1");
+    if (row.main.Foreground() != brush)
+        row.main.Foreground(brush);
+    using Windows::UI::Text::FontWeights;
+    auto weight = text.strong && !text.muted ? FontWeights::SemiBold()
+                                             : FontWeights::Normal();
+    if (row.main.FontWeight().Weight != weight.Weight)
+        row.main.FontWeight(weight);
+    Brush back = text.selected ? PanelBrush(p, L"Selected") : nullptr;
+    if (button.Background() != back)
+        button.Background(back);
+    if (button.IsEnabled() != text.enabled)
+        button.IsEnabled(text.enabled);
+    ShowPanelPart(row.iconBox, text.icon != nullptr);
+    if (text.icon) {
+        auto found = p.icons.find(*text.icon);
+        ImageSource source =
+            found == p.icons.end() ? nullptr : found->second;
+        if (row.icon.Source() != source)
+            row.icon.Source(source);
+        ShowPanelPart(row.outline, !source);
+    }
+    SetPanelNarrator(button, row.narrator, std::move(text.narrator));
+}
+
+// Reuses rows by app, so an update never rebuilds what is on screen.
+PanelRowView& PanelRowFor(WidgetPanel& p, const std::wstring& key) {
+    PanelRowView* spare = nullptr;
+    for (auto& row : p.rows) {
+        if (row->key == key)
+            return *row;
+        if (row->key.empty())
+            spare = row.get();
+    }
+    if (!spare) {
+        p.rows.push_back(MakePanelRow(p, L"Row"));
+        spare = p.rows.back().get();
+    }
+    spare->key = key;
+    return *spare;
+}
+
+void ShowPanelList(WidgetPanel& p, const std::vector<UIElement>& wanted) {
+    auto children = PanelPart<StackPanel>(p, L"Rows").Children();
+    auto& shown = p.shown;
+    for (size_t i = shown.size(); i-- > 0;) {
+        if (std::find(wanted.begin(), wanted.end(), shown[i]) == wanted.end()) {
+            children.RemoveAt(static_cast<uint32_t>(i));
+            shown.erase(shown.begin() + i);
+        }
+    }
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        if (i < shown.size() && shown[i] == wanted[i])
+            continue;
+        auto found = std::find(shown.begin() + i, shown.end(), wanted[i]);
+        if (found == shown.end()) {
+            children.InsertAt(static_cast<uint32_t>(i), wanted[i]);
+            shown.insert(shown.begin() + i, wanted[i]);
+        } else {
+            children.Move(static_cast<uint32_t>(found - shown.begin()),
+                          static_cast<uint32_t>(i));
+            std::rotate(shown.begin() + i, found, found + 1);
+        }
+    }
+    // Rows that left the list are free for the next app.
+    for (auto& row : p.rows) {
+        if (std::find(shown.begin(), shown.end(), UIElement(row->root)) ==
+            shown.end())
+            row->key.clear();
+    }
+}
+void UpdatePanelThumb(const WidgetPanel& p) {
+    auto thumb = PanelPart<XamlRectangle>(p, L"Thumb");
+    bool needed = p.contentHeight > p.listHeight + 1;
+    ShowPanelPart(thumb, needed);
+    if (!needed)
+        return;
+    double offset = PanelPart<ScrollViewer>(p, L"List").VerticalOffset();
+    thumb.Height(std::max(
+        24.0, p.listHeight * p.listHeight / p.contentHeight - 4));
+    double range = p.listHeight - thumb.Height() - 4;
+    thumb.Margin({0,
+                  2 + range * std::clamp(offset / (p.contentHeight -
+                                                   p.listHeight),
+                                         0.0, 1.0),
+                  1, 0});
+}
+
+// Sorting and grouping by the resource of the page.
+double PanelAppLoad(const PanelApp& app, PanelPage page) {
+    return page == PanelPage::Memory ? app.memoryMb
+           : page == PanelPage::Gpu  ? std::round(app.gpu * 10) / 10
+                                     : std::round(app.cpu * 10) / 10;
+}
+double PanelSecondLoad(const PanelApp& app, PanelPage page) {
+    return page == PanelPage::Memory ? app.cpu
+           : page == PanelPage::Gpu  ? app.vramMb.value_or(0)
+                                     : app.memoryMb;
+}
+bool PanelHeavier(const PanelApp& a, const PanelApp& b, PanelPage page) {
+    double first = PanelAppLoad(a, page), second = PanelAppLoad(b, page);
+    return first != second
+               ? first > second
+               : PanelSecondLoad(a, page) > PanelSecondLoad(b, page);
+}
+bool PanelNotable(const PanelApp& app, PanelPage page) {
+    return page == PanelPage::Memory ? app.memoryMb >= 100
+           : page == PanelPage::Gpu
+               ? app.gpu >= .05 || app.vramMb.value_or(0) >= 50
+               : app.cpu >= .05;
+}
+const PanelApp* FindPanelApp(const PanelData& data, const std::wstring& key) {
+    auto found = std::find_if(data.apps.begin(), data.apps.end(),
+                              [&](const auto& app) { return app.key == key; });
+    return found == data.apps.end() ? nullptr : &*found;
+}
+bool PanelListFocused(const WidgetPanel& p) {
+    auto root = p.content.XamlRoot();
+    auto focused =
+        root ? Xaml::Input::FocusManager::GetFocusedElement(root)
+                   .try_as<UIElement>()
+             : nullptr;
+    return focused && std::find(p.shown.begin(), p.shown.end(), focused) !=
+                          p.shown.end();
+}
+void UpdatePanelOrder(WidgetPanel& p, const PanelInput& in) {
+    std::vector<const PanelApp*> apps;
+    for (const auto& app : in.data->apps) {
+        if (p.page != PanelPage::Gpu || app.gpu > 0 ||
+            app.vramMb.value_or(0) > 0)
+            apps.push_back(&app);
+    }
+    std::stable_sort(apps.begin(), apps.end(), [&](auto* a, auto* b) {
+        bool first = PanelNotable(*a, p.page);
+        bool second = PanelNotable(*b, p.page);
+        return first != second ? first : PanelHeavier(*a, *b, p.page);
+    });
+    bool frozen =
+        p.pointerOver || !p.selected.empty() || PanelListFocused(p);
+    if (p.order.empty() || p.orderPage != p.page ||
+        (!frozen && in.time - p.orderAt >= kPanelOrderInterval)) {
+        p.order.clear();
+        for (auto* app : apps)
+            p.order.push_back(app->key);
+        p.mainCount = static_cast<size_t>(
+            std::count_if(apps.begin(), apps.end(), [&](auto* app) {
+                return PanelNotable(*app, p.page);
+            }));
+        p.orderAt = in.time;
+        p.orderPage = p.page;
+        return;
+    }
+    // Between two sorts closed apps leave and new ones join at the end.
+    for (size_t i = p.order.size(); i-- > 0;) {
+        if (std::none_of(apps.begin(), apps.end(), [&](auto* app) {
+                return app->key == p.order[i];
+            })) {
+            p.order.erase(p.order.begin() + i);
+            p.mainCount -= i < p.mainCount;
+        }
+    }
+    for (auto* app : apps) {
+        if (std::find(p.order.begin(), p.order.end(), app->key) ==
+            p.order.end())
+            p.order.push_back(app->key);
+    }
+}
+const PanelApp* PanelLeader(WidgetPanel& p, const PanelInput& in) {
+    double minimum = p.page == PanelPage::Memory ? 1 : kPanelLeaderLoad;
+    const PanelApp* leader = nullptr;
+    if (p.leaderPage == p.page && in.time - p.leaderAt < kPanelOrderInterval)
+        leader = FindPanelApp(*in.data, p.leader);
+    if (!leader || PanelAppLoad(*leader, p.page) < minimum) {
+        const auto& apps = in.data->apps;
+        auto found = std::min_element(
+            apps.begin(), apps.end(), [&](const auto& a, const auto& b) {
+                return PanelHeavier(a, b, p.page);
+            });
+        leader = found == apps.end() ? nullptr : &*found;
+        p.leader = leader ? leader->key : L"";
+        p.leaderAt = in.time;
+        p.leaderPage = p.page;
+    }
+    return leader && PanelAppLoad(*leader, p.page) >= minimum ? leader
+                                                              : nullptr;
+}
+
+// Heading, graph and legend of the chosen resource.
+struct PanelTop {
+    std::wstring heading, summary, peak, line, app;
+    std::wstring hardware, shortHardware;
+    bool alert = false;
+    std::optional<double> PanelTotals::*history = &PanelTotals::cpu;
+    std::optional<double> PanelTotals::*temperature = nullptr;
+    int limit = 0;  // Shown only while it is exceeded.
+    PanelSeries appHistory;
+};
+void ShowPanelTop(WidgetPanel& p,
+                  const PanelInput& in,
+                  const PanelTop& top) {
+    SetTextIfChanged(PanelPart(p, L"Heading"), top.heading);
+    SetTextIfChanged(PanelPart(p, L"Summary"), top.summary);
+    auto hardware = PanelPart(p, L"Hardware"), peak = PanelPart(p, L"Peak");
+    SetTextIfChanged(peak, top.peak);
+    if (auto both = top.hardware + L"\1" + top.peak; p.hardware != both) {
+        p.hardware = both;
+        SetTextIfChanged(hardware, top.hardware);
+        // The clock or the fan gives way to a long name.
+        constexpr Size kAny{1000, 100};
+        hardware.Measure(kAny);
+        peak.Measure(kAny);
+        if (!top.shortHardware.empty() &&
+            hardware.DesiredSize().Width + peak.DesiredSize().Width + 12 >
+                kPanelGraphWidth)
+            SetTextIfChanged(hardware, top.shortHardware);
+    }
+    auto brush = PanelBrush(p, top.alert ? L"Critical" : L"Text2");
+    if (peak.Foreground() != brush)
+        peak.Foreground(brush);
+
+    auto graph = [&](PCWSTR name, const PanelSeries& series,
+                     std::optional<double> fill = {}) {
+        PanelPart<XamlPath>(p, name).Data(
+            PanelGraph(series, in.end, in.gap, kPanelGraphWidth, 112, fill));
+    };
+    auto total = PanelTotalSeries(in.totals, top.history);
+    graph(L"TotalArea", total, 111.0);
+    graph(L"TotalLine", total);
+    graph(L"AppArea", top.appHistory, 111.0);
+    graph(L"AppLine", top.appHistory);
+    PanelSeries normal, hot;
+    if (top.temperature)
+        normal = PanelTotalSeries(in.totals, top.temperature);
+    if (top.limit) {
+        // Only the part above the limit changes its color; both parts share
+        // the sample where the limit was crossed.
+        hot = normal;
+        auto above = [&](size_t i) {
+            return i < hot.size() && hot[i].second &&
+                   *hot[i].second >= top.limit;
+        };
+        for (size_t i = 0; i < hot.size(); ++i) {
+            if (above(i) && above(i + 1) && (!i || above(i - 1)))
+                normal[i].second.reset();
+        }
+        for (size_t i = hot.size(); i-- > 0;) {
+            if (!above(i))
+                hot[i].second.reset();
+        }
+    }
+    graph(L"TemperatureLine", normal);
+    graph(L"HotLine", hot);
+    double limitTop = 111 - top.limit / 100.0 * 110;
+    auto mark = PanelPart<XamlRectangle>(p, L"LimitMark");
+    auto label = PanelPart(p, L"LimitLabel");
+    ShowPanelPart(mark, top.limit);
+    ShowPanelPart(label, top.limit);
+    Canvas::SetTop(mark, limitTop - .75);
+    Canvas::SetTop(label, limitTop - 8);
+    SetTextIfChanged(label, std::to_wstring(top.limit) + L"°");
+    ShowPanelPart(PanelPart(p, L"Axis100"), limitTop > 16);
+    ShowPanelPart(PanelPart(p, L"Axis50"),
+                  !top.limit || std::abs(limitTop - 56) > 15);
+
+    SetTextIfChanged(PanelPart(p, L"TotalLegend"), top.line);
+    SetTextIfChanged(PanelPart(p, L"AppLegend"), top.app);
+    ShowPanelPart(PanelPart<StackPanel>(p, L"AppLegendBox"), !top.app.empty());
+    ShowPanelPart(PanelPart<StackPanel>(p, L"TemperatureLegendBox"),
+                  std::any_of(normal.begin(), normal.end(),
+                              [](const auto& s) { return s.second; }));
+}
+
+// The rows of Windows itself have fixed keys, so their names can be translated.
+std::wstring PanelAppName(const PanelFormat& t, const PanelApp& app) {
+    constexpr std::pair<PCWSTR, PanelString> kNames[] = {
+        {L"win:system", {L"Windows and services", L"Windows і служби"}},
+        {L"win:explorer", {L"Windows Explorer", L"Провідник Windows"}},
+        {L"win:dwm", {L"Desktop Window Manager", L"Диспетчер вікон Windows"}},
+        {L"win:search", {L"Windows Search", L"Пошук Windows"}},
+        {L"win:update", {L"Windows Update", L"Оновлення Windows"}},
+        {L"tools", {L"Command line tools", L"Консольні програми"}}};
+    for (const auto& [key, name] : kNames) {
+        if (app.key == key)
+            return t(name);
+    }
+    return app.name;
+}
+
+void UpdatePanelParts(WidgetPanel& p, const PanelApp& app) {
+    const auto& t = p.text;
+    bool memory = p.page == PanelPage::Memory;
+    std::vector<const PanelAppPart*> parts;
+    for (const auto& part : app.parts)
+        parts.push_back(&part);
+    std::stable_sort(parts.begin(), parts.end(), [&](auto* a, auto* b) {
+        return memory ? a->memoryMb > b->memoryMb
+               : std::round(a->cpu * 10) != std::round(b->cpu * 10)
+                   ? a->cpu > b->cpu
+                   : a->memoryMb > b->memoryMb;
+    });
+    size_t named = std::min(parts.size(), kPanelParts);
+    double cpu = app.cpu, mb = app.memoryMb;
+    auto fill = [&](size_t index, std::wstring label, std::wstring note,
+                    double partCpu, double partMb) {
+        auto first = t.Percent(partCpu), second = t.Memory(partMb);
+        FillPanelRow(p, *p.parts[index],
+                     {.label = std::move(label),
+                      .note = std::move(note),
+                      .second = memory ? first : second,
+                      .main = memory ? second : first});
+        ShowPanelPart(p.parts[index]->root, true);
+    };
+    for (size_t i = 0; i < named; ++i) {
+        const auto& part = *parts[i];
+        fill(i, part.name,
+             part.processes > 1 ? t.Count(kPanelProcesses, part.processes)
+                                : L"",
+             part.cpu, part.memoryMb);
+        cpu -= part.cpu;
+        mb -= part.memoryMb;
+    }
+    // The last line holds the remainder, so the parts add up to the app.
+    bool more = parts.size() > named;
+    if (more)
+        fill(named, t.Count(kPanelMoreApps, parts.size() - named), L"",
+             std::max(cpu, 0.0), std::max(mb, 0.0));
+    for (size_t i = named + more; i < p.parts.size(); ++i)
+        ShowPanelPart(p.parts[i]->root, false);
+    p.contentHeight += (named + more) * kPanelPartHeight;
+}
+
+void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
+    const auto& t = p.text;
+    const auto& data = *in.data;
+    auto page = p.page;
+    auto label = [&](PCWSTR name) {
+        return std::wstring(PanelPart(p, name).Text());
+    };
+    auto secondName = label(L"SecondColumn"), mainName = label(L"MainColumn");
+    auto columns = [&](double cpu, double mb, double gpu,
+                       std::optional<double> vram) {
+        auto memory = t.Memory(mb);
+        auto video = vram ? t.Memory(*vram) : std::wstring(L"-");
+        return page == PanelPage::Memory
+                   ? std::pair(t.Percent(cpu), memory)
+               : page == PanelPage::Gpu ? std::pair(video, t.Percent(gpu))
+                                        : std::pair(memory, t.Percent(cpu));
+    };
+    std::vector<UIElement> wanted;
+    double restCpu = 0, restMb = 0, restGpu = 0, restVram = 0;
+    size_t shown = p.all ? p.order.size() : p.mainCount;
+    for (size_t i = 0; i < p.order.size(); ++i) {
+        const auto* app = FindPanelApp(data, p.order[i]);
+        if (!app)
+            continue;
+        if (i >= p.mainCount) {
+            restCpu += app->cpu;
+            restMb += app->memoryMb;
+            restGpu += app->gpu;
+            restVram += app->vramMb.value_or(0);
+        }
+        if (i >= shown)
+            continue;
+        bool selected = p.selected == app->key;
+        bool family = app->programs > 1 && page != PanelPage::Gpu;
+        bool expanded = selected && family;
+        auto [second, main] =
+            columns(app->cpu, app->memoryMb, app->gpu, app->vramMb);
+        auto name = PanelAppName(t, *app);
+        auto processes = t.Count(kPanelProcesses, app->processes);
+        auto& row = PanelRowFor(p, app->key);
+        FillPanelRow(
+            p, row,
+            {.label = name,
+             .note = expanded ? processes : L"",
+             .second = second,
+             .main = main,
+             .chevron = !family    ? L""
+                        : expanded ? L"\uE70E"
+                                   : L"\uE70D",
+             .muted = PanelAppLoad(*app, page) <= 0,
+             .selected = selected,
+             .icon = &app->iconSource,
+             .narrator = name + L", " + mainName + L" " + main + L", " +
+                         secondName + L" " + second +
+                         (family ? L", " + t(expanded ? kPanelExpanded
+                                                      : kPanelCollapsed)
+                                 : L"")});
+        wanted.push_back(row.root);
+        p.contentHeight += kPanelRowHeight;
+        if (expanded) {
+            UpdatePanelParts(p, *app);
+            wanted.push_back(p.partList);
+        }
+    }
+    double ownCpu = data.finishedCpu + data.interruptsCpu;
+    if (page == PanelPage::Cpu && p.all) {
+        for (auto [key, name, value] :
+             {std::tuple(L"\1finished", kPanelFinished, data.finishedCpu),
+              std::tuple(L"\1interrupts", kPanelInterrupts,
+                         data.interruptsCpu)}) {
+            auto& row = PanelRowFor(p, key);
+            FillPanelRow(p, row,
+                         {.label = t(name),
+                          .main = t.Percent(value),
+                          .muted = std::llround(value * 10) == 0,
+                          .enabled = false,
+                          .narrator = t(name) + L", " + t.Percent(value)});
+            wanted.push_back(row.root);
+            p.contentHeight += kPanelRowHeight;
+        }
+    }
+    ShowPanelList(p, wanted);
+
+    // The pinned rows make the list add up to the total.
+    size_t rest = p.order.size() - p.mainCount;
+    bool cpu = page == PanelPage::Cpu;
+    auto [second, main] =
+        columns(restCpu + ownCpu, restMb, restGpu, std::optional(restVram));
+    auto name = rest ? t.Count(kPanelMoreApps, rest) : t(kPanelSystem);
+    if (cpu && rest)
+        name = t(kPanelAndSystem, {name});
+    FillPanelRow(p, *p.restRow,
+                 {.label = name,
+                  .second = second,
+                  .main = main,
+                  .chevron = p.all ? L"\uE70E" : L"\uE70D",
+                  .strong = false,
+                  .narrator = name + L", " + mainName + L" " + main + L", " +
+                              secondName + L" " + second + L", " +
+                              t(p.all ? kPanelExpanded : kPanelCollapsed)});
+    ShowPanelPart(p.restRow->root, cpu || rest);
+    if (page == PanelPage::Memory) {
+        auto shared = t.Memory(data.systemMemoryMb);
+        FillPanelRow(p, *p.sharedRow,
+                     {.label = t(kPanelShared),
+                      .main = shared,
+                      .strong = false,
+                      .enabled = false,
+                      .narrator = t(kPanelShared) + L", " + shared});
+    }
+}
+
+void ShowPanelDrives(WidgetPanel& p, const PanelInput& in) {
+    const auto& t = p.text;
+    std::vector<const PanelDisk*> disks;
+    if (in.data) {
+        for (const auto& disk : in.data->disks)
+            disks.push_back(&disk);
+    }
+    std::stable_sort(disks.begin(), disks.end(), [](auto* a, auto* b) {
+        return a->volumes.empty() != b->volumes.empty()
+                   ? b->volumes.empty()
+                   : a->volumes < b->volumes;
+    });
+    std::vector<UIElement> wanted;
+    for (size_t i = 0; i < disks.size(); ++i) {
+        const auto& disk = *disks[i];
+        if (i == p.drives.size())
+            p.drives.push_back(MakePanelRow(p, L"Drive"));
+        auto& row = *p.drives[i];
+        row.root.as<Grid>().BorderThickness({0, i ? 1.0 : 0.0, 0, 0});
+        FillPanelRow(
+            p, row,
+            {.label = (disk.volumes.empty() ? disk.model : disk.volumes) +
+                      (disk.ssd ? L" SSD" : L" HDD"),
+             .note = disk.totalGb > 0
+                         ? t(kPanelFree, {t.Number(disk.freeGb, 0),
+                                          t.Number(disk.totalGb, 0)})
+                         : L"",
+             .second = disk.temp ? t(kPanelDegrees,
+                                     {FormatFixed(*disk.temp, 0)})
+                                 : t(kPanelNone),
+             .main = FormatPercent(disk.active)});
+        row.used.Width(disk.totalGb > 0
+                           ? 150 * std::clamp(1 - disk.freeGb / disk.totalGb,
+                                              0.0, 1.0)
+                           : 0);
+        wanted.push_back(row.root);
+        p.contentHeight += kPanelDriveHeight;
+    }
+    ShowPanelList(p, wanted);
+}
+
+PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
+    const auto& t = p.text;
+    const auto& now = in.now;
+    const auto* data = in.data.get();
+    PanelTop top;
+    auto peak = [&](std::optional<double> PanelTotals::*field) {
+        std::optional<double> result;
+        for (const auto& sample : in.totals) {
+            if (sample.*field)
+                result = std::max(result.value_or(0), *(sample.*field));
+        }
+        return result;
+    };
+    auto peakText = [&](PanelString pattern) {
+        auto load = peak(top.history);
+        if (!load)
+            return std::wstring();
+        auto value = FormatPercent(*load);
+        if (auto heat = top.temperature ? peak(top.temperature) : std::nullopt)
+            value = t(kPanelPeakPair, {value, FormatFixed(*heat, 0)});
+        return t(pattern, {value});
+    };
+    // How long the temperature has stayed above its limit until now.
+    auto heat = [&](AlertLevel level, int limit) {
+        if (level != AlertLevel::Critical)
+            return;
+        top.limit = limit;
+        SampleTime since = in.end;
+        bool above = false, whole = true;
+        for (size_t i = in.totals.size(); i-- > 0;) {
+            auto value = in.totals[i].*top.temperature;
+            if (!value || *value < limit) {
+                whole = false;
+                break;
+            }
+            above = true;
+            since = in.totals[i].at;
+        }
+        auto seconds =
+            std::chrono::round<std::chrono::seconds>(in.end - since).count();
+        if (!above)
+            return;
+        top.alert = true;
+        top.peak = whole && seconds >= 58
+                       ? t(kPanelAboveLong, {std::to_wstring(limit)})
+                       : t(kPanelAbove, {std::to_wstring(limit),
+                                         std::to_wstring(seconds)});
+    };
+    const PanelApp* selected =
+        data && !p.selected.empty() ? FindPanelApp(*data, p.selected) : nullptr;
+    bool ready = data && data->appsReady;
+    const PanelApp* app = selected ? selected
+                          : ready && p.page != PanelPage::Disk
+                              ? PanelLeader(p, in)
+                              : nullptr;
+    auto across = [&] {
+        auto name = PanelAppName(t, *selected);
+        top.heading = selected->programs > 1 && !selected->isWindows
+                          ? t(kPanelFamily, {name})
+                          : name;
+        top.summary = t(kPanelAcross, {t.Percent(selected->cpu),
+                                       t.Memory(selected->memoryMb),
+                                       t.Percent(selected->gpu)});
+    };
+    auto load = [&](PanelString idle, std::wstring idleText, double share,
+                    double total) {
+        if (app) {
+            top.heading = t(kPanelTopLoad, {PanelAppName(t, *app)});
+            top.summary = t(kPanelShare, {FormatPercent(share),
+                                          FormatPercent(std::max(share,
+                                                                 total))});
+        } else {
+            top.heading = t(idle);
+            top.summary = std::move(idleText);
+        }
+    };
+    if (p.page == PanelPage::Cpu) {
+        top.temperature = &PanelTotals::cpuTemp;
+        auto busy = now.cpuAvailable
+                        ? t(kPanelInUse, {FormatPercent(now.cpu)})
+                        : std::wstring(L"-");
+        if (selected)
+            across();
+        else
+            load(ready ? kPanelCpuIdle : kPanelCpu, busy,
+                 app ? app->cpu : 0, now.cpu);
+        if (data) {
+            top.shortHardware = data->cpuName;
+            top.hardware = data->cpuGhz > 0
+                               ? t(kPanelClock, {data->cpuName,
+                                                 t.Number(data->cpuGhz, 1)})
+                               : data->cpuName;
+        }
+        top.peak = peakText(kPanelPeak);
+        heat(in.cpu, in.settings->cpuCriticalTemp);
+        top.line = t(kPanelTotal);
+        if (app) {
+            top.app = PanelAppName(t, *app);
+            for (const auto& [at, value] : app->cpuHistory)
+                top.appHistory.emplace_back(at, value);
+        }
+    } else if (p.page == PanelPage::Memory) {
+        top.history = &PanelTotals::ram;
+        auto used = t.Number(now.ramUsedGb, 1);
+        if (selected) {
+            across();
+        } else if (app) {
+            top.heading = t(kPanelTopMemory, {PanelAppName(t, *app)});
+            top.summary = t(kPanelMemoryShare, {t.Memory(app->memoryMb), used});
+        } else {
+            top.heading = t(kPanelMemory);
+            top.summary =
+                now.ramAvailable
+                    ? t(kPanelInUse, {t(kPanelGb, {used})})
+                    : L"-";
+        }
+        if (now.ramAvailable)
+            top.hardware = t(
+                kPanelMemoryTotal,
+                {t.Number(now.ramTotalGb, 1),
+                 t.Number(std::max(now.ramTotalGb - now.ramUsedGb, 0.0), 1)});
+        top.peak = peakText(kPanelPeak);
+        top.line = t(kPanelMemoryLine);
+    } else if (p.page == PanelPage::Gpu) {
+        top.history = &PanelTotals::gpu;
+        top.temperature = &PanelTotals::gpuTemp;
+        if (selected)
+            across();
+        else
+            load(ready ? kPanelGpuIdle : kPanelGpu,
+                 now.vramAvailable
+                     ? t(kPanelVramUse, {t.Number(now.vramUsedGb, 1),
+                                         t.Number(now.vramTotalGb, 1)})
+                     : L"-",
+                 app ? app->gpu : 0, now.gpu);
+        if (data) {
+            top.shortHardware = data->gpuName;
+            top.hardware =
+                data->gpuFanRpm
+                    ? t(kPanelFan, {data->gpuName,
+                                    FormatFixed(*data->gpuFanRpm, 0)})
+                    : data->gpuName;
+        }
+        top.peak = peakText(kPanelShortPeak);
+        heat(in.gpu, in.settings->gpuCriticalTemp);
+        top.line = t(kPanelTotal);
+    } else {
+        top.history = &PanelTotals::disk;
+        const PanelDisk* main = nullptr;
+        if (data) {
+            for (const auto& disk : data->disks) {
+                if (!main || disk.system)
+                    main = &disk;
+            }
+        }
+        if (main) {
+            auto name = main->volumes.empty() ? main->model : main->volumes;
+            top.heading = t(kPanelDiskSpeed, {t.Number(main->writeMb, 0),
+                                              t.Number(main->readMb, 0)});
+            top.summary =
+                t(kPanelDiskBusy, {name, FormatPercent(main->active)});
+            top.hardware = main->model;
+            top.line = t(kPanelDiskLine, {name});
+        } else {
+            top.heading = t(kPanelDisk);
+            top.summary = L"-";
+        }
+        top.peak = peakText(kPanelPeak);
+    }
+    return top;
+}
+
+void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
+    const auto& t = p.text;
+    bool disk = p.page == PanelPage::Disk;
+    bool ready = in.data && in.data->appsReady;
+    if (ready && !p.selected.empty() && !FindPanelApp(*in.data, p.selected))
+        p.selected.clear();
+    ShowPanelTop(p, in, DescribePanelTop(p, in));
+
+    auto [name, second, main] =
+        disk ? std::tuple(kPanelDisk, kPanelTemperature, kPanelActivity)
+        : p.page == PanelPage::Memory
+            ? std::tuple(kPanelApp, kPanelCpu, kPanelMemory)
+        : p.page == PanelPage::Gpu
+            ? std::tuple(kPanelApp, kPanelVram, kPanelGpu)
+            : std::tuple(kPanelApp, kPanelMemory, kPanelCpu);
+    SetTextIfChanged(PanelPart(p, L"NameColumn"), t(name));
+    SetTextIfChanged(PanelPart(p, L"SecondColumn"), t(second));
+    SetTextIfChanged(PanelPart(p, L"MainColumn"), t(main));
+
+    p.contentHeight = 0;
+    if (disk) {
+        ShowPanelDrives(p, in);
+    } else if (ready) {
+        UpdatePanelOrder(p, in);
+        UpdatePanelTable(p, in);
+    } else {
+        ShowPanelList(p, {});
+    }
+    // A slow first reading shows empty rows; a missing one is told in words.
+    bool failed = !ready && in.time - p.openedAt > std::chrono::seconds(10);
+    ShowPanelPart(PanelPart<XamlPath>(p, L"Loading"),
+                  !disk && !ready && !failed);
+    ShowPanelPart(PanelPart(p, L"NoApps"), !disk && failed);
+    bool memory = p.page == PanelPage::Memory;
+    bool rest = memory || p.page == PanelPage::Cpu ||
+                p.order.size() > p.mainCount;
+    ShowPanelPart(PanelPart<Border>(p, L"RestBox"), !disk && ready && rest);
+    ShowPanelPart(p.sharedRow->root, memory);
+
+    double space = p.height - 2 - kPanelTopHeight - 8;
+    double pinned = 0;
+    auto note = PanelPart(p, L"DiskNote");
+    ShowPanelPart(note, disk && in.data);
+    if (disk && in.data) {
+        auto leader = in.data->diskLeader;
+        for (const auto& app : in.data->apps) {
+            if (app.name == leader)
+                leader = PanelAppName(t, app);
+        }
+        if (!leader.empty())
+            leader = t(kPanelDiskLeader, {leader});
+        SetTextIfChanged(note, leader + t(kPanelDiskNote));
+        pinned = 12 + 3 * 16;
+    } else if (!disk) {
+        pinned = 4 + kPanelRowHeight * (memory ? 2 : 1);
+    }
+    double rows = disk ? kPanelDriveHeight : kPanelRowHeight;
+    double list = std::max(space - pinned, rows);
+    // Full height fits whole rows; a drive list only takes what it needs.
+    list = std::min(list, disk ? std::max(p.contentHeight, rows)
+                               : 7 * kPanelRowHeight);
+    if (!disk && p.height >= kPanelHeight)
+        list = std::floor(list / rows) * rows;
+    if (p.listHeight != list) {
+        p.listHeight = list;
+        PanelPart<Grid>(p, L"ListArea").Height(list);
+    }
+    UpdatePanelThumb(p);
+}
+
+void UpdatePanel(WidgetPanel& p) {
+    auto in = ReadPanelInput();
+    UpdatePanelPalette(p, in.settings);
+    UpdatePanelRail(p, in);
+    UpdatePanelPage(p, in);
+    p.renderedData = in.data;
+    p.renderedAt = in.time;
+}
+
+// ----- Panel lifetime --------------------------------------------------------
+std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name) {
+    auto row = std::make_unique<PanelRowView>();
+    auto root = LoadPanelTemplate(p, name);
+    auto part = [&](PCWSTR part) { return root.FindName(part); };
+    row->root = root;
+    row->label = part(L"Label").as<Documents::Run>();
+    row->note = part(L"Note").as<Documents::Run>();
+    row->second = part(L"Second").as<TextBlock>();
+    row->main = part(L"Main").as<TextBlock>();
+    row->iconBox = part(L"IconBox").try_as<FrameworkElement>();
+    row->used = part(L"Used").try_as<FrameworkElement>();
+    row->icon = part(L"Icon").try_as<Image>();
+    row->outline = part(L"Outline").try_as<XamlPath>();
+    row->chevron = part(L"Chevron").try_as<TextBlock>();
+    if (auto button = root.try_as<Button>()) {
+        auto token = button.Click([&p, row = row.get()](auto&&, auto&&) {
+            PanelGuard(L"opening a row", [&] { ClickPanelRow(p, row->key); });
+        });
+        p.revokers.push_back([button, token] { button.Click(token); });
+    }
+    return row;
+}
+
+// Stops everything that runs only while the panel is open. Safe to repeat.
+void EndPanel(WidgetPanel& p) {
+    if (!p.open)
+        return;
+    p.open = false;
+    p.pointerOver = false;
+    p.closedAt = SampleTime::clock::now();
+    StopPanelIcons(p);
+    {
+        std::lock_guard lock(g_openPanelMutex);
+        if (g_openPanel == &p) {
+            g_openPanel = nullptr;
+            StopPanelSampler();
+        }
+    }
+    p.renderedData = nullptr;
+    PanelGuard(L"stopping its timer", [&] { p.timer.Stop(); });
+}
+void HidePanel(WidgetPanel& p) {
+    EndPanel(p);
+    PanelGuard(L"closing", [&] { p.flyout.Hide(); });
+}
+void CloseOpenPanel() {
+    ++g_panelEpoch;  // A panel on another taskbar thread sees this in its tick.
+    if (g_widgetPanel && g_widgetPanel->open)
+        HidePanel(*g_widgetPanel);
+}
+
+void TickPanel(WidgetPanel& p) {
+    if (!p.open)
+        return;
+    if (g_unloading || p.epoch != g_panelEpoch || !p.button.XamlRoot() ||
+        p.host.Visibility() != Visibility::Visible) {
+        HidePanel(p);
+        return;
+    }
+    // Look often and draw once a second, right after a sample arrives.
+    UpdatePanelIcons(p);
+    if (SampleTime::clock::now() - p.renderedAt >= std::chrono::seconds(1) ||
+        LatestPanelData() != p.renderedData)
+        UpdatePanel(p);
+}
+
+void ScrollPanelList(const WidgetPanel& p, double offset) {
+    auto list = PanelPart<ScrollViewer>(p, L"List");
+    list.UpdateLayout();
+    list.ChangeView(nullptr, offset, nullptr, true);
+}
+void SelectPanelPage(WidgetPanel& p, PanelPage page) {
+    if (p.page == page)
+        return;
+    p.page = page;
+    p.all = false;
+    if (p.open) {
+        UpdatePanel(p);
+        ScrollPanelList(p, 0);
+    }
+}
+void ClickPanelRow(WidgetPanel& p, std::wstring key) {
+    if (!p.open)
+        return;
+    bool rest = key == kPanelRestKey;
+    if (rest)
+        p.all = !p.all;
+    else
+        p.selected = p.selected == key ? L"" : key;
+    UpdatePanel(p);
+    if (rest)
+        ScrollPanelList(p, p.all ? p.mainCount * kPanelRowHeight -
+                                       p.listHeight / 2
+                                 : 0);
+    else if (!p.selected.empty() &&
+             std::find(p.shown.begin(), p.shown.end(),
+                       UIElement(p.partList)) != p.shown.end())
+        p.partList.StartBringIntoView();
+}
+
+// Up, Down, Home and End inside a group; Tab moves between the groups.
+void MovePanelFocus(const std::vector<Control>& items,
+                    Xaml::Input::KeyRoutedEventArgs const& args) {
+    using Windows::System::VirtualKey;
+    auto key = args.Key();
+    if (items.empty() ||
+        (key != VirtualKey::Up && key != VirtualKey::Down &&
+         key != VirtualKey::Home && key != VirtualKey::End))
+        return;
+    args.Handled(true);
+    auto focused =
+        Xaml::Input::FocusManager::GetFocusedElement(items[0].XamlRoot())
+            .try_as<Control>();
+    size_t last = items.size() - 1;
+    size_t index = std::find(items.begin(), items.end(), focused) -
+                   items.begin();
+    index = key == VirtualKey::Home || index > last ? 0
+            : key == VirtualKey::End                ? last
+            : key == VirtualKey::Down ? std::min(index + 1, last)
+                                      : index - (index > 0);
+    items[index].Focus(FocusState::Keyboard);
+    if (auto radio = items[index].try_as<RadioButton>())
+        radio.IsChecked(true);
+}
+
+void BuildPanel(WidgetPanel& p) {
+    p.text = {PanelInUkrainian(), PanelDecimalSeparator()};
+    const auto& t = p.text;
+    p.content = Markup::XamlReader::Load(kPanelXaml).as<Grid>();
+    Automation::AutomationProperties::SetName(p.content, t(kPanelTitle));
+
+    auto alarm = [&](Grid parent) {
+        auto element = LoadPanelTemplate(p, L"Alarm").as<Border>();
+        parent.Children().Append(element);
+        return element;
+    };
+    auto rail = PanelPart<StackPanel>(p, L"Rail");
+    Automation::AutomationProperties::SetName(rail, t(kPanelResources));
+    constexpr PanelString kNames[] = {kPanelCpu, kPanelMemory, kPanelDisk,
+                                      kPanelGpu};
+    for (uint32_t i = 0; i < p.resources.size(); ++i) {
+        auto& view = p.resources[i];
+        auto button = LoadPanelTemplate(p, L"Resource").as<RadioButton>();
+        view.button = button;
+        view.label = button.FindName(L"Label").as<TextBlock>();
+        view.value = button.FindName(L"Value").as<TextBlock>();
+        view.side = button.FindName(L"Side").as<TextBlock>();
+        view.mini = button.FindName(L"Mini").as<Canvas>();
+        view.area = button.FindName(L"Area").as<XamlPath>();
+        view.line = button.FindName(L"Line").as<XamlPath>();
+        view.alarm = alarm(button.FindName(L"Reading").as<Grid>());
+        view.label.Text(t(kNames[i]));
+        auto token = button.Checked([&p, i](auto&&, auto&&) {
+            PanelGuard(L"choosing a resource",
+                       [&] { SelectPanelPage(p, static_cast<PanelPage>(i)); });
+        });
+        p.revokers.push_back([button, token] { button.Checked(token); });
+        rail.Children().InsertAt(i, button);
+    }
+    p.vramAlarm = alarm(PanelPart<Grid>(p, L"VramRow"));
+    for (auto [name, text] :
+         {std::pair(L"VramLabel", kPanelVram),
+          std::pair(L"NetworkLabel", kPanelNetwork),
+          std::pair(L"TaskManagerLabel", kPanelTaskManager),
+          std::pair(L"MoveLabel", kPanelMove),
+          std::pair(L"TemperatureLegend", kPanelTemperatureLine),
+          std::pair(L"NoApps", kPanelNoApps)})
+        PanelPart(p, name).Text(t(text));
+
+    auto list = PanelPart<StackPanel>(p, L"Rows");
+    auto rest = PanelPart<StackPanel>(p, L"Rest");
+    Automation::AutomationProperties::SetName(list, t(kPanelApps));
+    p.restRow = MakePanelRow(p, L"Row");
+    p.restRow->key = kPanelRestKey;
+    p.sharedRow = MakePanelRow(p, L"Row");
+    p.partList = StackPanel();
+    for (size_t i = 0; i <= kPanelParts; ++i) {
+        p.parts.push_back(MakePanelRow(p, L"Part"));
+        p.partList.Children().Append(p.parts.back()->root);
+    }
+    rest.Children().Append(p.restRow->root);
+    rest.Children().Append(p.sharedRow->root);
+
+    auto command = [&](PCWSTR name, PanelString text, void (*action)()) {
+        auto button = PanelPart<Button>(p, name);
+        Automation::AutomationProperties::SetName(button, t(text));
+        auto token = button.Click([&p, action](auto&&, auto&&) {
+            HidePanel(p);
+            PanelGuard(L"a command", action);
+        });
+        p.revokers.push_back([button, token] { button.Click(token); });
+    };
+    command(L"TaskManager", kPanelTaskManager, [] {
+        wchar_t path[MAX_PATH + 16]{};
+        UINT length = GetSystemDirectoryW(path, MAX_PATH);
+        if (!length || length >= MAX_PATH)
+            return;
+        wcscat_s(path, L"\\taskmgr.exe");
+        // The shell's own thread waits for a possible elevation prompt.
+        SHELLEXECUTEINFOW info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
+        info.lpFile = path;
+        info.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&info))
+            Wh_Log(L"Cannot start Task Manager: Win32 error %u",
+                   GetLastError());
+    });
+    // The same path as the hotkey: the editor runs on the main taskbar thread.
+    command(L"Move", kPanelMove, [] {
+        if (HWND window = g_placementControlWindow)
+            PostMessageW(window, WM_HOTKEY, kMoveHotkeyId, 0);
+    });
+
+    auto keys = [&](UIElement element, auto&& items) {
+        // A radio button keeps the arrows for itself, so look before it does.
+        auto token = element.PreviewKeyDown(
+            [items](auto&&, Xaml::Input::KeyRoutedEventArgs const& args) {
+                PanelGuard(L"moving the focus",
+                           [&] { MovePanelFocus(items(), args); });
+            });
+        p.revokers.push_back(
+            [element, token] { element.PreviewKeyDown(token); });
+    };
+    keys(rail, [&p] {
+        std::vector<Control> items;
+        for (const auto& view : p.resources)
+            items.push_back(view.button);
+        return items;
+    });
+    auto rows = [&p] {
+        std::vector<Control> items;
+        for (const auto& element : p.shown) {
+            if (auto button = element.try_as<Button>();
+                button && button.IsEnabled())
+                items.push_back(button);
+        }
+        if (p.restRow->root.Visibility() == Visibility::Visible)
+            items.push_back(p.restRow->root.as<Button>());
+        return items;
+    };
+    keys(list, rows);
+    keys(rest, rows);
+
+    auto area = PanelPart<Grid>(p, L"ListArea");
+    auto entered = area.PointerEntered(
+        [&p](auto&&, auto&&) { p.pointerOver = true; });
+    p.revokers.push_back([area, entered] { area.PointerEntered(entered); });
+    auto exited = area.PointerExited(
+        [&p](auto&&, auto&&) { p.pointerOver = false; });
+    p.revokers.push_back([area, exited] { area.PointerExited(exited); });
+    auto scroller = PanelPart<ScrollViewer>(p, L"List");
+    auto scrolled = scroller.ViewChanged([&p](auto&&, auto&&) {
+        PanelGuard(L"scrolling", [&] { UpdatePanelThumb(p); });
+    });
+    p.revokers.push_back(
+        [scroller, scrolled] { scroller.ViewChanged(scrolled); });
+
+    p.timer = DispatcherTimer();
+    p.timer.Interval(std::chrono::milliseconds(250));
+    auto tick = p.timer.Tick([&p](auto&&, auto&&) {
+        PanelGuard(L"an update", [&] { TickPanel(p); });
+    });
+    p.revokers.push_back([timer = p.timer, tick] { timer.Tick(tick); });
+
+    p.flyout = Flyout();
+    p.flyout.ShouldConstrainToRootBounds(false);
+    p.flyout.FlyoutPresenterStyle(
+        p.content.Resources().Lookup(box_value(L"Presenter")).as<Style>());
+    p.flyout.Content(p.content);
+    auto opened = p.flyout.Opened([&p](auto&&, auto&&) {
+        PanelGuard(L"focusing", [&] {
+            p.resources[static_cast<size_t>(p.page)].button.Focus(
+                p.button.FocusState() == FocusState::Keyboard
+                    ? FocusState::Keyboard
+                    : FocusState::Programmatic);
+        });
+    });
+    p.revokers.push_back(
+        [flyout = p.flyout, opened] { flyout.Opened(opened); });
+    auto closed = p.flyout.Closed([&p](auto&&, auto&&) {
+        // The event of the previous closing can arrive after a quick reopening.
+        PanelGuard(L"closing", [&] {
+            if (!p.flyout.IsOpen())
+                EndPanel(p);
+        });
+    });
+    p.revokers.push_back(
+        [flyout = p.flyout, closed] { flyout.Closed(closed); });
+}
+
+// A low screen gets a shorter list and a rail without the small graphs.
+void SizePanel(const WidgetPanel& p) {
+    p.content.Height(p.height - 2);
+    bool graphs = p.height >= kPanelHeight - 14;
+    for (const auto& view : p.resources) {
+        ShowPanelPart(view.mini, graphs);
+        view.button.Height(graphs ? 90 : 64);
+    }
+}
+
+// Centers the panel on the widget, between the screen edges.
+Primitives::FlyoutShowOptions PlacePanel(WidgetPanel& p) {
+    auto bounds = p.button.TransformToVisual(nullptr).TransformBounds(
+        {0, 0, static_cast<float>(p.button.ActualWidth()),
+         static_cast<float>(p.button.ActualHeight())});
+    double x = bounds.Width / 2, y = -bounds.Y - kPanelGap;
+    auto placement = Primitives::FlyoutPlacementMode::Top;
+    p.height = kPanelHeight;
+    ScopedPhysicalDpi physicalCoordinates;
+    HWND window = p.window ? p.window : g_taskbarWindow.load();
+    RECT bar{};
+    POINT origin{};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    double scale = p.button.XamlRoot().RasterizationScale();
+    if (window && scale > 0 && GetClientRect(window, &bar) &&
+        ClientToScreen(window, &origin) &&
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                        &monitor)) {
+        const RECT& work = monitor.rcWork;
+        double center = origin.x / scale + bounds.X + bounds.Width / 2;
+        double first = work.left / scale + kPanelGap + kPanelWidth / 2;
+        double last = work.right / scale - kPanelGap - kPanelWidth / 2;
+        x += std::clamp(center, first, std::max(first, last)) - center;
+        double top = origin.y / scale, bottom = top + bar.bottom / scale;
+        double above = top - monitor.rcMonitor.top / scale;
+        double below = monitor.rcMonitor.bottom / scale - bottom;
+        if (below > above) {  // A taskbar moved to the top edge.
+            placement = Primitives::FlyoutPlacementMode::Bottom;
+            y = bar.bottom / scale - bounds.Y + kPanelGap;
+        }
+        p.height = std::clamp(std::max(above, below) - 2 * kPanelGap, 320.0,
+                              kPanelHeight);
+    }
+    Primitives::FlyoutShowOptions options;
+    options.Placement(placement);
+    options.Position(Point{static_cast<float>(x), static_cast<float>(y)});
+    return options;
+}
+
+void TogglePanel(WidgetPanel& p) {
+    if (p.open) {
+        HidePanel(p);
+        return;
+    }
+    auto now = SampleTime::clock::now();
+    // The press that dismissed the panel can also reach the button.
+    if (g_unloading || now - p.closedAt < std::chrono::milliseconds(250))
+        return;
+    CancelMoveEditor();
+    if (!p.flyout)
+        BuildPanel(p);
+    auto options = PlacePanel(p);
+    SizePanel(p);
+    double scale = p.button.XamlRoot().RasterizationScale();
+    if (p.iconScale != scale)
+        p.icons.clear();
+    p.iconScale = scale;
+    // A theme that places the widget itself leaves nothing to move.
+    auto root = VisualTreeHelper::GetParent(p.host).try_as<Grid>();
+    ShowPanelPart(PanelPart<Button>(p, L"Move"),
+                  !root || !ThemePlacesWidget(root, p.host));
+
+    p.open = true;
+    p.openedAt = now;
+    p.epoch = ++g_panelEpoch;  // Closes a panel on another taskbar.
+    p.selected.clear();
+    p.order.clear();
+    p.leader.clear();
+    p.all = p.pointerOver = false;
+    try {
+        {
+            std::lock_guard lock(g_openPanelMutex);
+            g_openPanel = &p;
+            if (!StartPanelSampler())
+                Wh_Log(L"Details panel: apps are unavailable");
+        }
+        auto in = ReadPanelInput();
+        p.page = in.cpu == AlertLevel::Critical   ? PanelPage::Cpu
+                 : in.ram == AlertLevel::Critical ? PanelPage::Memory
+                 : in.gpu == AlertLevel::Critical ? PanelPage::Gpu
+                                                  : PanelPage::Cpu;
+        p.resources[static_cast<size_t>(p.page)].button.IsChecked(true);
+        UpdatePanel(p);
+        p.flyout.ShowAt(p.button, options);
+        ScrollPanelList(p, 0);
+        p.timer.Start();
+    } catch (...) {
+        HidePanel(p);
+        throw;
+    }
+}
+
+bool DetachPanel(WidgetPanel*& panel) {
+    if (!panel)
+        return true;
+    auto& p = *panel;
+    EndPanel(p);
+    // Keep the panel and the remaining handlers if one cannot be removed, so
+    // its owner can retry before the module goes away.
+    while (!p.revokers.empty()) {
+        try {
+            p.revokers.back()();
+        } catch (...) {
+            Wh_Log(L"Removing a details panel handler failed: %08X",
+                   static_cast<unsigned>(winrt::to_hresult()));
+            return false;
+        }
+        p.revokers.pop_back();
+    }
+    PanelGuard(L"removing it", [&] {
+        if (p.flyout) {
+            p.flyout.Hide();
+            p.flyout.Content(nullptr);
+        }
+    });
+    PanelGuard(L"removing its button", [&] {
+        p.host.IsHitTestVisible(false);
+        uint32_t index = 0;
+        if (p.host.Children().IndexOf(p.button, index))
+            p.host.Children().RemoveAt(index);
+    });
+    delete panel;
+    panel = nullptr;
+    return true;
+}
+
+// The button lies under the readings, so they look the same. It is the only
+// part of the widget that takes the mouse, and only with the setting on.
+constexpr PCWSTR kPanelButtonXaml = LR"(<Button
+xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+x:Name='TaskbarSystemInfoButton' Canvas.ZIndex='-1' MinWidth='0' MinHeight='0'
+HorizontalAlignment='Stretch' VerticalAlignment='Stretch' UseSystemFocusVisuals='True'>
+<Button.Template><ControlTemplate TargetType='Button'>
+<Grid Background='Transparent'>
+<VisualStateManager.VisualStateGroups><VisualStateGroup x:Name='CommonStates'>
+<VisualState x:Name='Normal'/>
+<VisualState x:Name='PointerOver'><VisualState.Setters><Setter Target='Fill.Opacity' Value='0.07'/></VisualState.Setters></VisualState>
+<VisualState x:Name='Pressed'><VisualState.Setters><Setter Target='Fill.Opacity' Value='0.04'/></VisualState.Setters></VisualState>
+<VisualState x:Name='Disabled'/>
+</VisualStateGroup></VisualStateManager.VisualStateGroups>
+<Border x:Name='Fill' CornerRadius='4' Opacity='0' Background='{ThemeResource SystemControlForegroundBaseHighBrush}'/>
+</Grid></ControlTemplate></Button.Template></Button>)";
+
+bool SyncPanel(WidgetPanel*& panel,
+               HWND window,
+               Grid host,
+               const ModSettings& settings) {
+    if (!settings.detailsPanel || g_unloading)
+        return DetachPanel(panel);
+    if (panel || !host)
+        return true;
+    auto created = std::make_unique<WidgetPanel>();
+    try {
+        created->window = window;
+        created->host = host;
+        auto button =
+            Markup::XamlReader::Load(kPanelButtonXaml).as<Button>();
+        created->button = button;
+        Automation::AutomationProperties::SetName(
+            button, PanelInUkrainian() ? kPanelTitle.uk : kPanelTitle.en);
+        auto token = button.Click([p = created.get()](auto&&, auto&&) {
+            PanelGuard(L"opening", [&] { TogglePanel(*p); });
+        });
+        created->revokers.push_back([button, token] { button.Click(token); });
+        panel = created.release();
+        host.Children().Append(button);
+        host.IsHitTestVisible(true);
+    } catch (...) {
+        // The widget works without its panel.
+        Wh_Log(L"Adding the details panel button failed: %08X",
+               static_cast<unsigned>(winrt::to_hresult()));
+        return DetachPanel(panel);
+    }
+    return true;
+}
+// =================== End of details panel ===================
 
 void StartPlacementRetryWorker() {
     std::lock_guard lock(g_placementRetryWorkerMutex);
@@ -12324,6 +14607,7 @@ void Wh_ModBeforeUninit() {
     g_unloading = true;
     CancelMoveEditor();
     StopPlacementRetryWorker();
+    StopPanelSampler();
     StopMetricsWorker();
 
     bool primaryRemoved = TearDownTaskbarUi();
