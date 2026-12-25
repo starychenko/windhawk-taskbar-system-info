@@ -112,15 +112,30 @@ void HistoryAndScheduling() {
     Check(Near(WidgetHeightForTaskbar(0), 38), "unmeasured layout needs a sane fallback");
     Check(Near(WidgetHeightForTaskbar(std::numeric_limits<double>::quiet_NaN()), 38),
           "invalid layout measurement must not propagate");
-    Check(FormatCapacity(0.4, 0.5, true) == L"0.4/0.5G", "512 MiB capacity must not show zero");
-    Check(FormatCapacity(15.1, 15.6719, true) == L"15.1/15.7G",
+    for (bool vram : {false, true}) {
+        Check(FormatCapacity(0.4, 0.5, true, vram) == L"0.4/0.5G", "512 MiB capacity must not show zero");
+        Check(FormatCapacity(2.3, 24.0, true, vram) == L"2.3/24G", "whole total stays without decimals");
+        Check(FormatCapacity(1.0, 3.93, true, vram) == L"1.0/3.9G", "small totals keep the finer threshold");
+        Check(FormatCapacity(23.3, 63.9124, true, vram) == L"23.3/64G" &&
+                  FormatCapacity(2.3, 23.9427, true, vram) == L"2.3/24G",
+              "a small firmware reservation must still read as the installed size");
+    }
+    Check(FormatCapacity(15.1, 15.6719, true, true) == L"15.1/15.7G",
           "fractional VRAM total must not round up to a whole card");
-    Check(FormatCapacity(2.3, 24.0, true) == L"2.3/24G", "whole total stays without decimals");
-    Check(FormatCapacity(62.1, 95.75, true) == L"62.1/95.8G", "fractional RAM total keeps one decimal");
-    Check(FormatCapacity(23.3, 63.9124, true) == L"23.3/64G" &&
-              FormatCapacity(2.3, 23.9427, true) == L"2.3/24G",
-          "a small firmware reservation must still read as the installed size");
-    Check(FormatCapacity(1.0, 3.93, true) == L"1.0/3.9G", "small totals keep the finer threshold");
+    Check(FormatCapacity(12.0, 31.8, true, false) == L"12.0/32G" &&
+              FormatCapacity(9.4, 15.67, true, false) == L"9.4/16G" &&
+              FormatCapacity(62.1, 95.75, true, false) == L"62.1/96G",
+          "usable RAM must still read as the installed size");
+    {
+        auto budgets = g_capacityBudgets; auto revision = g_capacityBudgetRevision;
+        MetricsSnapshot snapshot; snapshot.ramAvailable = snapshot.vramAvailable = true;
+        snapshot.ramUsedGb = 12; snapshot.ramTotalGb = 31.8;
+        snapshot.vramUsedGb = 2; snapshot.vramTotalGb = 15.6719;
+        UpdateCapacityBudgets(snapshot);
+        Check(g_capacityBudgets[0] == L"31.8/32G", "RAM column is sized for the installed size, not the usable size");
+        Check(g_capacityBudgets[1] == L"15.7/15.7G", "VRAM column is sized for the fractional total");
+        g_capacityBudgets = budgets; g_capacityBudgetRevision = revision;
+    }
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
     std::string originalLocale = locale ? locale : "C";
     // Windows locale name; if unavailable, the ordinary checks still run.

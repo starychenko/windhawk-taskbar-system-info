@@ -270,8 +270,9 @@ CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-Totals under 1 GiB and totals that differ noticeably from a whole number keep
-one decimal place, such as `15.7G` for a card that reports 15.67 GiB.
+VRAM totals and RAM totals under 4 GiB keep one decimal place when they differ
+noticeably from a whole number, such as `15.7G` for a card that reports
+15.67 GiB. Larger RAM totals are rounded: 31.8 GiB of usable RAM shows as `32G`.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |

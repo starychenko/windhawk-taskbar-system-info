@@ -323,8 +323,9 @@ CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-Totals under 1 GiB and totals that differ noticeably from a whole number keep
-one decimal place, such as `15.7G` for a card that reports 15.67 GiB.
+VRAM totals and RAM totals under 4 GiB keep one decimal place when they differ
+noticeably from a whole number, such as `15.7G` for a card that reports
+15.67 GiB. Larger RAM totals are rounded: 31.8 GiB of usable RAM shows as `32G`.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -3971,18 +3972,26 @@ std::wstring FormatTemperature(const std::optional<double>& value) {
     return value ? FormatFixed(*value, 0) + L"°C" : L"--°C";
 }
 
-std::wstring FormatCapacity(double usedGb, double totalGb, bool available) {
+std::wstring FormatCapacity(double usedGb,
+                            double totalGb,
+                            bool available,
+                            bool vram) {
     if (!available || !std::isfinite(usedGb) || !std::isfinite(totalGb) ||
         totalGb <= 0.0) {
         return L"--/--G";
     }
     // A 16 GiB card that reports 15.67 GiB shows 15.7G, so used/total does not
     // overstate free memory. The usual small firmware reservation still reads
-    // as the installed size: 63.91 GiB is 64G and 23.94 GiB is 24G.
+    // as the installed size: 23.94 GiB is 24G. Windows reports RAM without the
+    // part reserved for hardware, often an integrated GPU, so larger RAM totals
+    // are always rounded: 31.8 GiB is 32G.
     double roundingError = std::abs(totalGb - std::round(totalGb));
+    bool keepsFraction = vram || totalGb < 4.0;
     int totalDecimals =
-        totalGb < 1.0 || roundingError >= (totalGb < 4.0 ? 0.05 : 0.15) ? 1
-                                                                        : 0;
+        totalGb < 1.0 || (keepsFraction &&
+                          roundingError >= (totalGb < 4.0 ? 0.05 : 0.15))
+            ? 1
+            : 0;
     return FormatFixed(usedGb, 1) + L"/" +
            FormatFixed(totalGb, totalDecimals) + L"G";
 }
@@ -4605,7 +4614,7 @@ bool UpdateCapacityBudgets(const MetricsSnapshot& snapshot) {
             continue;
         }
         auto budget =
-            FormatCapacity(std::max(used[i], total[i]), total[i], true);
+            FormatCapacity(std::max(used[i], total[i]), total[i], true, i == 1);
         if (budget != g_capacityBudgets[i]) {
             g_capacityBudgets[i] = std::move(budget);
             changed = true;
@@ -6331,7 +6340,7 @@ void RenderWidgetValues(const WidgetElements& view,
     }
     SetTextIfChanged(view.texts[5],
                      FormatCapacity(snapshot.ramUsedGb, snapshot.ramTotalGb,
-                                    snapshot.ramAvailable));
+                                    snapshot.ramAvailable, false));
     if (view.texts[10]) {
         SetTextIfChanged(view.texts[10], snapshot.vramAvailable
                                              ? FormatPercent(snapshot.vram)
@@ -6340,7 +6349,7 @@ void RenderWidgetValues(const WidgetElements& view,
     }
     SetTextIfChanged(view.texts[11],
                      FormatCapacity(snapshot.vramUsedGb, snapshot.vramTotalGb,
-                                    snapshot.vramAvailable));
+                                    snapshot.vramAvailable, true));
     SetTextIfChanged(view.texts[13], FormatNetworkRate(snapshot.netDownBytes,
                                                        snapshot.netAvailable,
                                                        settings.networkBits));
