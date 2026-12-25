@@ -4,7 +4,7 @@
 // @name:uk-UA      Системний монітор панелі завдань
 // @description     CPU, GPU, RAM and VRAM on the Windows 11 taskbar, with temperatures, history graphs, adaptive layouts and live dragging.
 // @description:uk-UA CPU, GPU, RAM і VRAM на панелі завдань Windows 11: температури, графіки історії, адаптивні макети та перетягування живого віджета.
-// @version         1.9.1
+// @version         1.9.2
 // @author          Yevhenii Starychenko
 // @github          https://github.com/starychenko
 // @homepage        https://github.com/starychenko/windhawk-taskbar-system-info
@@ -501,15 +501,12 @@ placement errors and sensor mismatches. It does not print every sample.
 
 ## Compatibility
 
-The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
-The widget targets horizontal primary and secondary taskbars. x64 and ARM64
-builds pass; ARM64 hardware has not been checked.
+The mod is built with Windhawk **1.7.3** for Windows 11, including build 26300
+(26H2). The widget targets horizontal primary and secondary taskbars. x64 and
+ARM64 builds pass; ARM64 hardware has not been checked.
 
-Version 1.9.1 restores taskbar discovery on recent updates of Windows 11 build
-26300 (26H2), reported since 26300.10075.
-The layout preferences pass isolated XAML and native preview tests.
-Live Explorer dragging, physical secondary displays and mixed-DPI transfers
-have not been verified for this release.
+Placement and editing pass isolated XAML and native preview tests. Physical
+secondary displays and mixed-DPI transfers have not been checked in Explorer.
 
 The normal widget uses native taskbar XAML. Move mode uses a temporary Win32
 window. It does not use XAML Diagnostics. Display changes recheck the target even
