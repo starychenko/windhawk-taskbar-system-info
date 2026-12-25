@@ -5757,8 +5757,11 @@ struct PanelApp {
 struct PanelDisk {
     std::wstring volumes;  // "C:, D:"
     std::wstring model;
-    bool ssd = false, system = false;
-    double freeGb = 0, totalGb = 0, active = 0, readMb = 0, writeMb = 0;
+    std::optional<bool> ssd;
+    bool system = false;
+    double freeGb = 0, totalGb = 0;
+    std::optional<double> active;    // While it is unknown,
+    double readMb = 0, writeMb = 0;  // so are the speeds.
     std::optional<double> temp;
 };
 
@@ -6475,7 +6478,6 @@ std::shared_ptr<const PanelData> g_panelData;
 struct PanelDrive {
     DWORD number = 0;
     PanelDisk disk;
-    bool measured = false;  // disk has an activity.
     DISK_PERFORMANCE counters{};
 };
 
@@ -6574,10 +6576,10 @@ void ReadPanelDrive(PanelDrive& drive) {
     }
     query.PropertyId = StorageDeviceSeekPenaltyProperty;
     DEVICE_SEEK_PENALTY_DESCRIPTOR penalty{};
-    drive.disk.ssd =
-        AskPanelDevice(device.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query,
-                       sizeof(query), &penalty, sizeof(penalty)) &&
-        !penalty.IncursSeekPenalty;
+    if (AskPanelDevice(device.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query,
+                       sizeof(query), &penalty, sizeof(penalty))) {
+        drive.disk.ssd = !penalty.IncursSeekPenalty;
+    }
 }
 
 std::vector<PanelDrive> ReadPanelDrives(bool everything) {
@@ -6674,7 +6676,6 @@ void MeasurePanelDrive(PanelDrive& drive, const DISK_PERFORMANCE& now) {
         drive.disk.active = std::clamp(100.0 * (1.0 - idle / elapsed), 0.0, 100.0);
         drive.disk.readMb = megabytes(now.BytesRead, before.BytesRead);
         drive.disk.writeMb = megabytes(now.BytesWritten, before.BytesWritten);
-        drive.measured = true;
     }
     if (!known || elapsed >= 2e6 || elapsed < 0) {
         drive.counters = now;
@@ -6690,13 +6691,12 @@ void UpdatePanelDrives(SampleTime now) {
         auto probe = std::move(reader.probe);
         for (PanelDrive& drive : probe->drives) {
             for (const PanelDrive& known : reader.drives) {
-                if (known.number == drive.number && known.measured) {
+                if (known.number == drive.number && known.disk.active) {
                     // Keep measuring from the previous sample.
                     drive.counters = known.counters;
                     drive.disk.active = known.disk.active;
                     drive.disk.readMb = known.disk.readMb;
                     drive.disk.writeMb = known.disk.writeMb;
-                    drive.measured = true;
                 }
             }
         }
@@ -6869,9 +6869,7 @@ void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) 
     for (const PanelDrive& drive : g_panelDrives.drives) {
         if (drive.disk.system) {
             totals.diskTemp = drive.disk.temp;
-            if (drive.measured) {
-                totals.disk = drive.disk.active;
-            }
+            totals.disk = drive.disk.active;
         }
         if (open) {
             sources.disks.push_back(drive.disk);
@@ -7565,7 +7563,7 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     data.at = at;
     MeasureDiskWork(std::any_of(
         data.disks.begin(), data.disks.end(),
-        [](const PanelDisk& disk) { return disk.active >= 20; }));
+        [](const PanelDisk& disk) { return disk.active.value_or(0) >= 20; }));
 
     double total = processors_ ? processors->total - processors_->total : 0;
     double perUnit = total > 0 ? 100.0 / total : 0;
@@ -14132,12 +14130,17 @@ constexpr PanelString kPanelTopMemory{L"Most memory: %1",
                                       L"Найбільше пам'яті займає %1"};
 constexpr PanelString kPanelShare{L"%1 of the %2 load",
                                   L"%1 із %2 навантаження"};
+// Apps can use different parts of the graphics card, so this is not a share.
+constexpr PanelString kPanelGpuShare{L"%1, GPU in total %2",
+                                     L"%1, відеокарта загалом %2"};
 constexpr PanelString kPanelMemoryShare{L"%1 of %2 in use",
                                         L"%1 із %2 зайнятих"};
 constexpr PanelString kPanelCpuIdle{L"The CPU is almost idle",
                                     L"Процесор майже вільний"};
 constexpr PanelString kPanelGpuIdle{L"The GPU is almost idle",
                                     L"Відеокарта майже не зайнята"};
+constexpr PanelString kPanelNoLeader{L"No single app stands out",
+                                     L"Жодна програма не виділяється"};
 constexpr PanelString kPanelInUse{L"%1 in use", L"Зайнято %1"};
 constexpr PanelString kPanelVramUse{L"GPU memory: %1 of %2 GB",
                                     L"Відеопам'ять: %1 з %2 ГБ"};
@@ -14189,6 +14192,9 @@ constexpr PanelString kPanelDiskNote{
     L"Точну швидкість по програмах Windows показує лише адміністратору."};
 constexpr PanelString kPanelNoApps{L"The list of apps could not be read.",
                                    L"Не вдалося прочитати список програм."};
+constexpr PanelString kPanelNoDrives{L"The drives could not be read.",
+                                     L"Не вдалося прочитати диски."};
+constexpr PanelString kPanelChosen{L"selected", L"вибрано"};
 constexpr PanelString kPanelExpanded{L"expanded", L"розгорнуто"};
 constexpr PanelString kPanelCollapsed{L"collapsed", L"згорнуто"};
 constexpr PanelString kPanelMb{L"%1 MB", L"%1 МБ"};
@@ -14254,7 +14260,9 @@ struct PanelFormat {
     }
     std::wstring Memory(double mb) const {
         return mb >= 1000 ? (*this)(kPanelGb, {Number(mb / 1024, 1)})
-                          : (*this)(kPanelMb, {mb < .5 ? L"<1" : Number(mb, 0)});
+                          : (*this)(kPanelMb, {mb > 0 && mb < .5
+                                                   ? L"<1"
+                                                   : Number(mb, 0)});
     }
 };
 
@@ -14482,7 +14490,10 @@ constexpr double kPanelRowHeight = 32.0;
 constexpr double kPanelPartHeight = 24.0;
 constexpr double kPanelDriveHeight = 52.0;
 constexpr size_t kPanelParts = 5;
-constexpr double kPanelLeaderLoad = 3.0;  // Percent worth naming an app for.
+// In percent. The second number of a pair keeps small steps from changing the
+// heading every second.
+constexpr double kPanelLeaderLoad = 3.0, kPanelLeaderEnd = 2.0;
+constexpr double kPanelIdleLoad = 10.0, kPanelIdleEnd = 15.0;
 constexpr auto kPanelOrderInterval = std::chrono::seconds(5);
 constexpr PCWSTR kPanelRestKey = L"\1rest";
 
@@ -14558,6 +14569,7 @@ struct WidgetPanel {
     SampleTime orderAt{}, leaderAt{};
     PanelPage orderPage = PanelPage::Cpu, leaderPage = PanelPage::Cpu;
     std::wstring leader;
+    bool idle = false, networkLabel = true;
     AlertLevel vramLevel = AlertLevel::Normal;
 
     std::shared_ptr<const ModSettings> paletteSettings;
@@ -15242,23 +15254,27 @@ void UpdatePanelOrder(WidgetPanel& p, const PanelInput& in) {
     }
 }
 const PanelApp* PanelLeader(WidgetPanel& p, const PanelInput& in) {
-    double minimum = p.page == PanelPage::Memory ? 1 : kPanelLeaderLoad;
-    const PanelApp* leader = nullptr;
-    if (p.leaderPage == p.page && in.time - p.leaderAt < kPanelOrderInterval)
-        leader = FindPanelApp(*in.data, p.leader);
-    if (!leader || PanelAppLoad(*leader, p.page) < minimum) {
-        const auto& apps = in.data->apps;
-        auto found = std::min_element(
-            apps.begin(), apps.end(), [&](const auto& a, const auto& b) {
-                return PanelHeavier(a, b, p.page);
-            });
-        leader = found == apps.end() ? nullptr : &*found;
-        p.leader = leader ? leader->key : L"";
-        p.leaderAt = in.time;
-        p.leaderPage = p.page;
-    }
-    return leader && PanelAppLoad(*leader, p.page) >= minimum ? leader
-                                                              : nullptr;
+    bool memory = p.page == PanelPage::Memory;
+    auto reaches = [&](const PanelApp* app, double load) {
+        return app && PanelAppLoad(*app, p.page) >= (memory ? 1 : load);
+    };
+    const PanelApp* leader =
+        p.leaderPage == p.page ? FindPanelApp(*in.data, p.leader) : nullptr;
+    bool named = reaches(leader, kPanelLeaderEnd);
+    if (named && in.time - p.leaderAt < kPanelOrderInterval)
+        return leader;
+    const auto& apps = in.data->apps;
+    auto found = std::min_element(
+        apps.begin(), apps.end(), [&](const auto& a, const auto& b) {
+            return PanelHeavier(a, b, p.page);
+        });
+    leader = found == apps.end() ? nullptr : &*found;
+    if (!reaches(leader, named ? kPanelLeaderEnd : kPanelLeaderLoad))
+        leader = nullptr;
+    p.leader = leader ? leader->key : L"";
+    p.leaderAt = in.time;
+    p.leaderPage = p.page;
+    return leader;
 }
 
 // Heading, graph and legend of the chosen resource.
@@ -15419,11 +15435,14 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
         auto video = vram ? t.Memory(*vram) : std::wstring(L"-");
         return page == PanelPage::Memory
                    ? std::pair(t.Percent(cpu), memory)
-               : page == PanelPage::Gpu ? std::pair(video, t.Percent(gpu))
-                                        : std::pair(memory, t.Percent(cpu));
+               : page == PanelPage::Gpu
+                   ? std::pair(video, in.now.gpuAvailable ? t.Percent(gpu)
+                                                          : std::wstring(L"-"))
+                   : std::pair(memory, t.Percent(cpu));
     };
     std::vector<UIElement> wanted;
-    double restCpu = 0, restMb = 0, restGpu = 0, restVram = 0;
+    double restCpu = 0, restMb = 0, restGpu = 0;
+    std::optional<double> restVram;
     size_t shown = p.all ? p.order.size() : p.mainCount;
     for (size_t i = 0; i < p.order.size(); ++i) {
         const auto* app = FindPanelApp(data, p.order[i]);
@@ -15433,7 +15452,8 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
             restCpu += app->cpu;
             restMb += app->memoryMb;
             restGpu += app->gpu;
-            restVram += app->vramMb.value_or(0);
+            if (app->vramMb)
+                restVram = restVram.value_or(0) + *app->vramMb;
         }
         if (i >= shown)
             continue;
@@ -15460,9 +15480,10 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
              .icon = &app->iconSource,
              .narrator = name + L", " + mainName + L" " + main + L", " +
                          secondName + L" " + second +
-                         (family ? L", " + t(expanded ? kPanelExpanded
-                                                      : kPanelCollapsed)
-                                 : L"")});
+                         (family     ? L", " + t(expanded ? kPanelExpanded
+                                                          : kPanelCollapsed)
+                          : selected ? L", " + t(kPanelChosen)
+                                     : L"")});
         wanted.push_back(row.root);
         p.contentHeight += kPanelRowHeight;
         if (expanded) {
@@ -15493,7 +15514,7 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
     size_t rest = p.order.size() - p.mainCount;
     bool cpu = page == PanelPage::Cpu;
     auto [second, main] =
-        columns(restCpu + ownCpu, restMb, restGpu, std::optional(restVram));
+        columns(restCpu + ownCpu, restMb, restGpu, restVram);
     auto name = rest ? t.Count(kPanelMoreApps, rest) : t(kPanelSystem);
     if (cpu && rest)
         name = t(kPanelAndSystem, {name});
@@ -15540,7 +15561,9 @@ void ShowPanelDrives(WidgetPanel& p, const PanelInput& in) {
         FillPanelRow(
             p, row,
             {.label = (disk.volumes.empty() ? disk.model : disk.volumes) +
-                      (disk.ssd ? L" SSD" : L" HDD"),
+                      (!disk.ssd   ? L""
+                       : *disk.ssd ? L" SSD"
+                                   : L" HDD"),
              .note = disk.totalGb > 0
                          ? t(kPanelFree, {t.Number(disk.freeGb, 0),
                                           t.Number(disk.totalGb, 0)})
@@ -15548,7 +15571,7 @@ void ShowPanelDrives(WidgetPanel& p, const PanelInput& in) {
              .second = disk.temp ? t(kPanelDegrees,
                                      {FormatFixed(*disk.temp, 0)})
                                  : t(kPanelNone),
-             .main = FormatPercent(disk.active)});
+             .main = disk.active ? FormatPercent(*disk.active) : L"-"});
         row.used.Width(disk.totalGb > 0
                            ? 150 * std::clamp(1 - disk.freeGb / disk.totalGb,
                                               0.0, 1.0)
@@ -15616,22 +15639,29 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
                               : nullptr;
     auto across = [&] {
         auto name = PanelAppName(t, *selected);
-        top.heading = selected->programs > 1 && !selected->isWindows
-                          ? t(kPanelFamily, {name})
-                          : name;
-        top.summary = t(kPanelAcross, {t.Percent(selected->cpu),
-                                       t.Memory(selected->memoryMb),
-                                       t.Percent(selected->gpu)});
+        // These two rows hold programs that nobody started together.
+        bool family = selected->programs > 1 && !selected->isWindows &&
+                      selected->key != L"tools" && selected->key != L"wsl";
+        top.heading = family ? t(kPanelFamily, {name}) : name;
+        top.summary = t(kPanelAcross,
+                        {t.Percent(selected->cpu), t.Memory(selected->memoryMb),
+                         now.gpuAvailable ? t.Percent(selected->gpu) : L"-"});
     };
-    auto load = [&](PanelString idle, std::wstring idleText, double share,
-                    double total) {
-        if (app) {
+    // Without a leading app the total decides: it can consist of many small
+    // loads, finished programs or the work of a driver.
+    auto load = [&](PanelString name, PanelString idle, std::wstring usage,
+                    PanelString pattern, double share,
+                    std::optional<double> total) {
+        p.idle = total && *total < (p.idle ? kPanelIdleEnd : kPanelIdleLoad);
+        if (app && total) {
             top.heading = t(kPanelTopLoad, {PanelAppName(t, *app)});
-            top.summary = t(kPanelShare,
-                            {FormatPercent(share), FormatPercent(total)});
+            top.summary =
+                t(pattern, {FormatPercent(share), FormatPercent(*total)});
         } else {
-            top.heading = t(idle);
-            top.summary = std::move(idleText);
+            top.heading = t(!total   ? name
+                            : p.idle ? idle
+                                     : kPanelNoLeader);
+            top.summary = std::move(usage);
         }
     };
     if (p.page == PanelPage::Cpu) {
@@ -15644,8 +15674,9 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
         if (selected)
             across();
         else
-            load(ready ? kPanelCpuIdle : kPanelCpu, busy,
-                 app ? app->cpu : 0, total);
+            load(kPanelCpu, kPanelCpuIdle, busy, kPanelShare,
+                 app ? app->cpu : 0,
+                 ready ? std::optional(total) : std::nullopt);
         if (data) {
             top.shortHardware = data->cpuName;
             top.hardware = data->cpuGhz > 0
@@ -15689,12 +15720,14 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
         if (selected)
             across();
         else
-            load(ready ? kPanelGpuIdle : kPanelGpu,
+            load(kPanelGpu, kPanelGpuIdle,
                  now.vramAvailable
                      ? t(kPanelVramUse, {t.Number(now.vramUsedGb, 1),
                                          t.Number(now.vramTotalGb, 1)})
                      : L"-",
-                 app ? app->gpu : 0, app ? data->gpu : 0);
+                 kPanelGpuShare, app ? app->gpu : 0,
+                 ready && now.gpuAvailable ? std::optional(data->gpu)
+                                           : std::nullopt);
         if (data) {
             top.shortHardware = data->gpuName;
             top.hardware =
@@ -15715,17 +15748,18 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
                     main = &disk;
             }
         }
+        top.heading = t(kPanelDisk);
+        top.summary = L"-";
         if (main) {
             auto name = main->volumes.empty() ? main->model : main->volumes;
-            top.heading = t(kPanelDiskSpeed, {t.Number(main->writeMb, 0),
-                                              t.Number(main->readMb, 0)});
-            top.summary =
-                t(kPanelDiskBusy, {name, FormatPercent(main->active)});
+            if (main->active) {
+                top.heading = t(kPanelDiskSpeed, {t.Number(main->writeMb, 0),
+                                                  t.Number(main->readMb, 0)});
+                top.summary =
+                    t(kPanelDiskBusy, {name, FormatPercent(*main->active)});
+            }
             top.hardware = main->model;
             top.line = t(kPanelDiskLine, {name});
-        } else {
-            top.heading = t(kPanelDisk);
-            top.summary = L"-";
         }
         top.peak = peakText(kPanelPeak);
     }
@@ -15736,8 +15770,13 @@ void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
     const auto& t = p.text;
     bool disk = p.page == PanelPage::Disk;
     bool ready = in.data && in.data->appsReady;
-    if (ready && !p.selected.empty() && !FindPanelApp(*in.data, p.selected))
-        p.selected.clear();
+    if (ready && !disk) {
+        UpdatePanelOrder(p, in);
+        // The heading must not stay with an app that is not in the list.
+        auto end = p.order.begin() + (p.all ? p.order.size() : p.mainCount);
+        if (std::find(p.order.begin(), end, p.selected) == end)
+            p.selected.clear();
+    }
     ShowPanelTop(p, in, DescribePanelTop(p, in));
 
     auto [name, second, main] =
@@ -15755,16 +15794,18 @@ void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
     if (disk) {
         ShowPanelDrives(p, in);
     } else if (ready) {
-        UpdatePanelOrder(p, in);
         UpdatePanelTable(p, in);
     } else {
         ShowPanelList(p, {});
     }
     // A slow first reading shows empty rows; a missing one is told in words.
-    bool failed = !ready && in.time - p.openedAt > std::chrono::seconds(10);
+    bool missing = disk ? !in.data || in.data->disks.empty() : !ready;
+    bool failed = missing && in.time - p.openedAt > std::chrono::seconds(10);
     ShowPanelPart(PanelPart<XamlPath>(p, L"Loading"),
-                  !disk && !ready && !failed);
-    ShowPanelPart(PanelPart(p, L"NoApps"), !disk && failed);
+                  !disk && missing && !failed);
+    auto message = PanelPart(p, L"NoApps");
+    SetTextIfChanged(message, t(disk ? kPanelNoDrives : kPanelNoApps));
+    ShowPanelPart(message, failed);
     bool memory = p.page == PanelPage::Memory;
     bool rest = memory || p.page == PanelPage::Cpu ||
                 p.order.size() > p.mainCount;
@@ -15891,7 +15932,7 @@ void SelectPanelPage(WidgetPanel& p, PanelPage page) {
     if (p.page == page)
         return;
     p.page = page;
-    p.all = false;
+    p.all = p.idle = false;
     if (p.open) {
         UpdatePanel(p);
         ScrollPanelList(p, 0);
@@ -15981,8 +16022,7 @@ void BuildPanel(WidgetPanel& p) {
           std::pair(L"NetworkLabel", kPanelNetwork),
           std::pair(L"TaskManagerLabel", kPanelTaskManager),
           std::pair(L"MoveLabel", kPanelMove),
-          std::pair(L"TemperatureLegend", kPanelTemperatureLine),
-          std::pair(L"NoApps", kPanelNoApps)})
+          std::pair(L"TemperatureLegend", kPanelTemperatureLine)})
         PanelPart(p, name).Text(t(text));
 
     auto list = PanelPart<StackPanel>(p, L"Rows");
@@ -16214,7 +16254,8 @@ void TogglePanel(WidgetPanel& p) {
     p.selected.clear();
     p.order.clear();
     p.leader.clear();
-    p.all = p.pointerOver = false;
+    p.all = p.pointerOver = p.idle = false;
+    p.networkLabel = true;
     try {
         {
             std::lock_guard lock(g_openPanelMutex);
