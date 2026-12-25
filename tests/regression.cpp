@@ -117,6 +117,10 @@ void HistoryAndScheduling() {
           "fractional VRAM total must not round up to a whole card");
     Check(FormatCapacity(2.3, 24.0, true) == L"2.3/24G", "whole total stays without decimals");
     Check(FormatCapacity(62.1, 95.75, true) == L"62.1/95.8G", "fractional RAM total keeps one decimal");
+    Check(FormatCapacity(23.3, 63.9124, true) == L"23.3/64G" &&
+              FormatCapacity(2.3, 23.9427, true) == L"2.3/24G",
+          "a small firmware reservation must still read as the installed size");
+    Check(FormatCapacity(1.0, 3.93, true) == L"1.0/3.9G", "small totals keep the finer threshold");
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
     std::string originalLocale = locale ? locale : "C";
     // Windows locale name; if unavailable, the ordinary checks still run.

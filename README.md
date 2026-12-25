@@ -270,7 +270,8 @@ CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-Small or fractional totals keep one decimal place.
+Totals under 1 GiB and totals that differ noticeably from a whole number keep
+one decimal place, such as `15.7G` for a card that reports 15.67 GiB.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -446,11 +447,12 @@ placement errors and sensor mismatches. It does not print every sample.
 
 ## Compatibility
 
-The current source is **1.9.0**, built with Windhawk **1.7.3** for Windows 11.
+The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
 The widget targets horizontal primary and secondary taskbars. x64 and ARM64
 builds pass; ARM64 hardware has not been checked.
 
-Placement and editing pass isolated XAML/Win32 tests. The new 1.9.0 layout
+Version 1.9.1 restores taskbar discovery on Windows 11 build 26300 (26H2).
+Placement and editing pass isolated XAML/Win32 tests. The 1.9.0 layout
 preferences have not been checked in live Explorer. The earlier 1.8.1 correction
 build was checked in Explorer on Windows build 26300.9711 with Windhawk
 1.7.3 and one 1920x1200 RDP display: live metrics, Show on all monitors on/off,
@@ -579,7 +581,8 @@ expired publications skip the copy and discovery resumes when polling returns.
 Registry write times are checked before and after reading to reject concurrent
 changes. Numeric parsing and displayed decimals do not depend on Explorer's locale.
 
-See [the 1.9.0 release notes](docs/releases/1.9.0.md),
+See [the 1.9.1 release notes](docs/releases/1.9.1.md),
+[the 1.9.0 release notes](docs/releases/1.9.0.md),
 [the layout preference verification record](docs/layout-preferences-verification-2026-10-21.md),
 [the refreshed 1.8.1 release notes](docs/releases/1.8.1.md),
 the [October 18 review corrections and live check](docs/review-resolution-2026-10-18.md),

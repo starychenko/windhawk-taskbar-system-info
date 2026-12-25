@@ -4,7 +4,7 @@
 // @name:uk-UA      Системний монітор панелі завдань
 // @description     CPU, GPU, RAM and VRAM on the Windows 11 taskbar, with temperatures, history graphs, adaptive layouts and live dragging.
 // @description:uk-UA CPU, GPU, RAM і VRAM на панелі завдань Windows 11: температури, графіки історії, адаптивні макети та перетягування живого віджета.
-// @version         1.9.0
+// @version         1.9.1
 // @author          Yevhenii Starychenko
 // @github          https://github.com/starychenko
 // @homepage        https://github.com/starychenko/windhawk-taskbar-system-info
@@ -323,7 +323,8 @@ CPU and GPU graphs use a fixed 0-100% scale. History defaults to 60 seconds and
 can be set from 15 to 180 seconds. Readings default to a one-second interval;
 the supported range is 1-10 seconds. Missing samples leave gaps instead of
 joining unknown readings. Memory capacities use GiB, shown as `G` in the widget.
-Small or fractional totals keep one decimal place.
+Totals under 1 GiB and totals that differ noticeably from a whole number keep
+one decimal place, such as `15.7G` for a card that reports 15.67 GiB.
 
 | Reading | Warning | Critical |
 | --- | ---: | ---: |
@@ -499,11 +500,12 @@ placement errors and sensor mismatches. It does not print every sample.
 
 ## Compatibility
 
-The current source is **1.9.0**, built with Windhawk **1.7.3** for Windows 11.
+The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
 The widget targets horizontal primary and secondary taskbars. x64 and ARM64
 builds pass; ARM64 hardware has not been checked.
 
-The 1.9.0 layout preferences pass isolated XAML and native preview tests.
+Version 1.9.1 restores taskbar discovery on Windows 11 build 26300 (26H2).
+The layout preferences pass isolated XAML and native preview tests.
 Live Explorer dragging, physical secondary displays and mixed-DPI transfers
 have not been verified for this release.
 
@@ -3971,11 +3973,13 @@ std::wstring FormatCapacity(double usedGb, double totalGb, bool available) {
         totalGb <= 0.0) {
         return L"--/--G";
     }
-    // A fractional total keeps one decimal at any size: a 16 GiB card that
-    // reports 15.67 GiB shows 15.7G, so used/total does not overstate free memory.
-    double roundedTotalGb = std::round(totalGb);
+    // A 16 GiB card that reports 15.67 GiB shows 15.7G, so used/total does not
+    // overstate free memory. The usual small firmware reservation still reads
+    // as the installed size: 63.91 GiB is 64G and 23.94 GiB is 24G.
+    double roundingError = std::abs(totalGb - std::round(totalGb));
     int totalDecimals =
-        totalGb < 1.0 || std::abs(totalGb - roundedTotalGb) >= 0.05 ? 1 : 0;
+        totalGb < 1.0 || roundingError >= (totalGb < 4.0 ? 0.05 : 0.15) ? 1
+                                                                        : 0;
     return FormatFixed(usedGb, 1) + L"/" +
            FormatFixed(totalGb, totalDecimals) + L"G";
 }
@@ -4351,6 +4355,11 @@ void UpdateSparkline(XamlPath graph,
         }
     }
 }
+
+// Build 26300 nests taskbar controls deeper than earlier Windows 11 builds.
+// Collection and visibility checks share one limit: a control that is found but
+// cannot be walked back to the root would silently stop being an obstacle.
+constexpr int kTaskbarTreeDepth = 64;
 
 template <typename F>
 FrameworkElement FindChildRecursive(FrameworkElement element,
@@ -5491,7 +5500,7 @@ void CollectTaskbarObstacles(FrameworkElement element,
                              FrameworkElement repeater,
                              bool movable,
                              TaskbarGeometryCache& cache,
-                             int depth = 64) {
+                             int depth = kTaskbarTreeDepth) {
     if (depth <= 0) {
         cache.complete = false;
         return;
@@ -5531,7 +5540,7 @@ bool GeometryCacheMatches(const TaskbarGeometryCache& cache,
     return true;
 }
 bool VisibleInTaskbar(FrameworkElement element, FrameworkElement searchRoot) {
-    for (int depth = 0; element && depth < 32; ++depth) {
+    for (int depth = 0; element && depth <= kTaskbarTreeDepth; ++depth) {
         if (element.Visibility() != Visibility::Visible ||
             element.Opacity() <= 0) {
             return false;
@@ -7572,12 +7581,7 @@ XamlRoot GetTaskbarXamlRoot(HWND taskbarWindow) {
     return taskbarElement ? taskbarElement.XamlRoot() : nullptr;
 }
 
-FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {
-    XamlRoot xamlRoot = GetTaskbarXamlRoot(taskbarWindow);
-    if (!xamlRoot) {
-        return nullptr;
-    }
-    auto content = xamlRoot.Content().try_as<FrameworkElement>();
+FrameworkElement FindTaskbarFrameIn(FrameworkElement content) {
     if (!content) {
         return nullptr;
     }
@@ -7590,6 +7594,13 @@ FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {
         return content;
     }
     return FindChildRecursive(content, isTaskbarFrame);
+}
+
+FrameworkElement FindTaskbarFrame(HWND taskbarWindow) {
+    XamlRoot xamlRoot = GetTaskbarXamlRoot(taskbarWindow);
+    return xamlRoot ? FindTaskbarFrameIn(
+                          xamlRoot.Content().try_as<FrameworkElement>())
+                    : nullptr;
 }
 
 // Each controller is stored on its native window and used only by that window's

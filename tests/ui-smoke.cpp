@@ -477,6 +477,68 @@ void SecondaryUiChecks(const std::wstring& folder,
 #include "composition-border.inc.cpp"
 #include "styler-layout.inc.cpp"
 
+// Stands in for Explorer's own controls, which exist only inside Explorer.
+struct NamedClassGrid : Controls::GridT<NamedClassGrid> {
+    explicit NamedClassGrid(hstring name) : className(std::move(name)) {}
+    hstring GetRuntimeClassName() const { return className; }
+    hstring className;
+};
+FrameworkElement MakeNamed(PCWSTR className) {
+    return make<NamedClassGrid>(hstring(className)).as<FrameworkElement>();
+}
+
+void CheckTaskbarFrameDiscovery() {
+    // Build 26300: the XAML root content is the frame. Earlier: a wrapper.
+    auto frame = MakeNamed(L"Taskbar.TaskbarFrame");
+    if (get_class_name(frame) != L"Taskbar.TaskbarFrame")
+        throw std::runtime_error("Class-name fixture does not work");
+    if (FindTaskbarFrameIn(frame) != frame)
+        throw std::runtime_error("A frame that is the XAML root content was not found");
+    Grid wrapper, inner;
+    auto nested = MakeNamed(L"Taskbar.TaskbarFrame");
+    inner.Children().Append(nested);
+    wrapper.Children().Append(inner);
+    if (FindTaskbarFrameIn(wrapper) != nested)
+        throw std::runtime_error("A frame inside a wrapper was not found");
+    if (FindTaskbarFrameIn(Grid{}) || FindTaskbarFrameIn(nullptr))
+        throw std::runtime_error("Content without a frame must not be accepted");
+    std::wcout << L"PASS: taskbar frame as the XAML root content and inside a wrapper\n";
+}
+
+// A renamed button below a deep tree still occupies its space. The tree must be
+// live: parents of detached elements are unknown to VisualTreeHelper.
+void CheckDeepTaskbarButton(
+    Windows::UI::Xaml::Hosting::DesktopWindowXamlSource const& island) {
+    Grid root;
+    root.Name(L"RootGrid");
+    Grid level = root;
+    for (int i = 0; i < 40; ++i) {
+        Grid next;
+        level.Children().Append(next);
+        level = next;
+    }
+    auto button = MakeNamed(L"Taskbar.RenamedToggleButton");
+    button.Width(44); button.Height(48);
+    button.HorizontalAlignment(HorizontalAlignment::Left);
+    level.Children().Append(button);
+    root.Width(520); root.Height(48);
+    island.Content(root);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (button.ActualWidth() <= 0 && std::chrono::steady_clock::now() < deadline) {
+        Pump();
+        root.UpdateLayout();
+        Sleep(5);
+    }
+    if (button.ActualWidth() <= 0)
+        throw std::runtime_error("Deep-tree fixture was not arranged");
+    auto geometry = MeasureTaskbarGeometry(root, nullptr);
+    island.Content(nullptr);
+    if (!geometry.ready || geometry.occupied.size() != 1 ||
+        std::abs(geometry.occupied[0].right - geometry.occupied[0].left - 44) > .01)
+        throw std::runtime_error("A deeply nested renamed button was not mapped as occupied");
+    std::wcout << L"PASS: deeply nested renamed taskbar button is mapped as occupied\n";
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::wcout << std::unitbuf;
     if (argc != 2) return 2;
@@ -487,6 +549,7 @@ int wmain(int argc, wchar_t** argv) {
     int result = 0;
     try {
         manager = Windows::UI::Xaml::Hosting::WindowsXamlManager::InitializeForCurrentThread();
+        CheckTaskbarFrameDiscovery();
         TaskbarProjection missingRoot;
         ProbeTaskbarFrameGeometry(missingRoot, Grid{});
         if (missingRoot.geometry.ready)
@@ -517,6 +580,7 @@ int wmain(int argc, wchar_t** argv) {
         HWND child = nullptr;
         check_hresult(native->get_WindowHandle(&child));
         SetWindowPos(child, nullptr, 0, 0, 520, 64, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        CheckDeepTaskbarButton(island);
         Grid frame;
         Grid root;
         root.Name(L"RootGrid");
