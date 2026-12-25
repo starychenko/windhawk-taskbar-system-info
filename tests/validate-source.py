@@ -368,7 +368,7 @@ def main() -> int:
         source.index("std::wstring FormatCapacity(") :
         source.index("enum class AlertLevel")
     ]
-    assert "totalGb < 4.0" in format_capacity
+    assert "totalGb < 4.0" not in format_capacity
     assert "std::abs(totalGb - roundedTotalGb) >= 0.05" in format_capacity
     assert "FormatFixed(totalGb, totalDecimals)" in format_capacity
 
