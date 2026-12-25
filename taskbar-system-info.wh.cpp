@@ -404,10 +404,10 @@ zone aggregation** uses their average by default, or the hottest zone if selecte
 The Windows CPU fallback stays unavailable if the system exposes no thermal zones.
 
 HWiNFO, LibreHardwareMonitor and Core Temp are optional and are not bundled with
-the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)`,
-`CPU Package` or `Core Max`. Some older Ryzen and Threadripper processors list
-`Tctl` and `Tdie` separately, with `Tctl` 10-27°C higher; the mod then uses
-`Tdie`. GPU matching prefers `GPU Temperature` for the selected adapter. On a
+the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or
+`CPU Package`. If LibreHardwareMonitor lists no package temperature, `Core Max`
+is next. Some older Ryzen and Threadripper processors list `Tctl` and `Tdie`
+separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching prefers `GPU Temperature` for the selected adapter. On a
 multi-GPU system, use the adapter and temperature filters if automatic matching
 picks the wrong sensor. The temperature filters apply to HWiNFO and
 LibreHardwareMonitor. If Windows has never supplied an adapter identity and no
@@ -898,8 +898,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - cpuTempSensor: ""
   $name: CPU temperature sensor filter
   $name:uk-UA: Датчик температури CPU
-  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, CPU Package, or Core Max. Set this only when automatic selection chooses the wrong sensor. The filter is not used for Core Temp and Windows."
-  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die, CPU Package або Core Max. Заповнюйте лише коли автоматично вибрано не той датчик. Для Core Temp і Windows фільтр не використовується."
+  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, or CPU Package. Set this only when automatic selection chooses the wrong sensor. The filter is not used for Core Temp and Windows."
+  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die або CPU Package. Заповнюйте лише коли автоматично вибрано не той датчик. Для Core Temp і Windows фільтр не використовується."
 
 - gpuTempSensor: ""
   $name: GPU temperature sensor filter
@@ -1501,8 +1501,7 @@ int CpuTemperatureScore(const std::wstring& sensorName,
 
     if (Contains(reading, L"vrm") || Contains(reading, L"ccd") ||
         Contains(reading, L"iod") || Contains(reading, L"soc") ||
-        Contains(reading, L"l3 cache") || Contains(reading, L"distance") ||
-        Contains(reading, L"tjmax")) {
+        Contains(reading, L"l3 cache")) {
         return -1;
     }
 
@@ -1515,17 +1514,11 @@ int CpuTemperatureScore(const std::wstring& sensorName,
     if (Contains(reading, L"cpu package")) {
         return 900;
     }
-    if (Contains(reading, L"core max")) {
-        return 880;
-    }
     if (Contains(reading, L"package temperature")) {
         return 850;
     }
     if (Contains(reading, L"cpu temperature")) {
         return 800;
-    }
-    if (Contains(reading, L"core average")) {
-        return 750;
     }
     if (Contains(reading, L"core temperatures")) {
         return 700;
@@ -3135,10 +3128,20 @@ int LhmCpuScore(const LhmTemperatureSensor& sensor) {
         !sensor.id.starts_with(L"/genericcpu/")) {
         return -1;
     }
-    if (Contains(ToLower(sensor.label), L"limit")) {
+    std::wstring label = ToLower(sensor.label);
+    if (Contains(label, L"limit") || Contains(label, L"distance") ||
+        Contains(label, L"tjmax")) {
         return -1;
     }
-    return CpuTemperatureScore(L"CPU", sensor.label, L"");
+    // Processors without "CPU Package". These names rank here only, so that the
+    // choice between HWiNFO sensors stays as it is.
+    if (label == L"core max") {
+        return 880;
+    }
+    if (label == L"core average") {
+        return 750;
+    }
+    return CpuTemperatureScore(L"CPU", label, L"");
 }
 
 int LhmGpuIdentityScore(const LhmTemperatureSensor& sensor,

@@ -1,20 +1,59 @@
 // Included inside regression.cpp's test namespace.
 
-// The scoring as it was before separate Tctl/Tdie readings were told apart.
-int PreviousCpuTemperatureScore(const std::wstring& sensorName, const std::wstring& label) {
-    std::wstring sensor = ToLower(sensorName), reading = ToLower(label);
-    bool gpuSensor = Contains(sensor, L"gpu") || Contains(sensor, L"nvidia") || Contains(sensor, L"radeon");
-    bool cpuSensor = Contains(sensor, L"cpu") || Contains(sensor, L"processor") ||
-        Contains(sensor, L"ryzen") || Contains(sensor, L"threadripper") || Contains(sensor, L"epyc") ||
-        Contains(sensor, L"xeon") || (Contains(sensor, L"intel") && Contains(sensor, L"core") && !gpuSensor);
-    if (!cpuSensor || Contains(sensor, L"pch") || Contains(sensor, L"chipset")) return -1;
-    for (auto word : {L"vrm", L"ccd", L"iod", L"soc", L"l3 cache", L"distance", L"tjmax"})
-        if (Contains(reading, word)) return -1;
-    for (auto [word, score] : {std::pair{L"tctl/tdie", 1000}, {L"cpu die (average)", 950},
-                               {L"cpu package", 900}, {L"core max", 880}, {L"package temperature", 850},
-                               {L"cpu temperature", 800}, {L"core average", 750},
-                               {L"core temperatures", 700}, {L"temperature", 400}})
-        if (Contains(reading, word)) return score;
+// CpuTemperatureScore exactly as released in 1.9.1 (same text at ebe3976).
+int ReleasedCpuTemperatureScore(const std::wstring& sensorName,
+                        const std::wstring& label,
+                        const std::wstring& preferred) {
+    std::wstring sensor = ToLower(sensorName);
+    std::wstring reading = ToLower(label);
+    std::wstring combined = sensor + L" " + reading;
+    std::wstring preferredLower = ToLower(preferred);
+
+    if (!preferredLower.empty()) {
+        return Contains(combined, preferredLower) ? 10000 : -1;
+    }
+
+    bool gpuSensor = Contains(sensor, L"gpu") || Contains(sensor, L"nvidia") ||
+                     Contains(sensor, L"radeon");
+    bool platformSensor = Contains(sensor, L"pch") ||
+                          Contains(sensor, L"chipset");
+    bool cpuSensor =
+        Contains(sensor, L"cpu") || Contains(sensor, L"processor") ||
+        Contains(sensor, L"ryzen") || Contains(sensor, L"threadripper") ||
+        Contains(sensor, L"epyc") || Contains(sensor, L"xeon") ||
+        (Contains(sensor, L"intel") && Contains(sensor, L"core") &&
+         !gpuSensor);
+    if (!cpuSensor || platformSensor) {
+        return -1;
+    }
+
+    if (Contains(reading, L"vrm") || Contains(reading, L"ccd") ||
+        Contains(reading, L"iod") || Contains(reading, L"soc") ||
+        Contains(reading, L"l3 cache")) {
+        return -1;
+    }
+
+    if (Contains(reading, L"tctl/tdie")) {
+        return 1000;
+    }
+    if (Contains(reading, L"cpu die (average)")) {
+        return 950;
+    }
+    if (Contains(reading, L"cpu package")) {
+        return 900;
+    }
+    if (Contains(reading, L"package temperature")) {
+        return 850;
+    }
+    if (Contains(reading, L"cpu temperature")) {
+        return 800;
+    }
+    if (Contains(reading, L"core temperatures")) {
+        return 700;
+    }
+    if (Contains(reading, L"temperature")) {
+        return 400;
+    }
     return 100;
 }
 
@@ -30,6 +69,14 @@ void CpuTemperatureScores() {
          {L"CPU [#0]: Intel Core i7-13700K: Enhanced", L"CPU Package"}, {L"CPU [#0]: Intel Core i7-13700K: Enhanced", L"CPU IA Cores"},
          {L"Intel PCH", L"PCH Temperature"}},
         {{L"CPU [#0]: Intel Core i5-7200U: DTS", L"Core 0"}, {L"CPU [#0]: Intel Core i5-7200U: DTS", L"Core 1"}},
+        // Without "CPU Package": not every processor has it, and in the Gadget
+        // tab the user ticks single readings.
+        {{L"CPU [#0]: Intel Core i7-13700K: DTS", L"Core Temperatures"}, {L"CPU [#0]: Intel Core i7-13700K: DTS", L"Core Max"}},
+        {{L"CPU [#0]: Intel Core i7-13700K: DTS", L"P-core 0"}, {L"CPU [#0]: Intel Core i7-13700K: DTS", L"Core Max"}},
+        {{L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core 0"}, {L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core 1"},
+         {L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core 0 Distance to TjMAX"}, {L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core 1 Distance to TjMAX"},
+         {L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core Max"}, {L"CPU [#0]: Intel Core2 Quad Q9550: DTS", L"Core Average"}},
+        {{L"CPU [#0]: Intel Core i7-13700K: DTS", L"Core Max"}, {L"CPU [#0]: Intel Core i7-13700K: DTS", L"P-core 0"}},
         {{L"CPU", L"\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u0426\u041f"}, {L"CPU", L"CPU VRM"}},
         {{L"AMD EPYC 7763", L"Package Temperature"}, {L"Xeon E5-2690", L"CPU Temperature"}},
     };
@@ -41,12 +88,17 @@ void CpuTemperatureScores() {
         return chosen;
     };
     auto current = [](const wchar_t* sensor, const wchar_t* label) { return CpuTemperatureScore(sensor, label, L""); };
+    auto released = [](const wchar_t* sensor, const wchar_t* label) { return ReleasedCpuTemperatureScore(sensor, label, L""); };
+    std::vector<const wchar_t*> sensors, labels{L"CPU (Tctl)", L"Core Average", L"CPU GT Cores (Graphics)", L"CPU Ring", L"CPU Hot Spot", L""};
     for (const auto& machine : machines) {
-        Check(choose(machine, current) == choose(machine, PreviousCpuTemperatureScore),
-              "the HWiNFO sensor chosen today stays chosen");
-        for (auto [sensor, label] : machine)
-            Check(current(sensor, label) == PreviousCpuTemperatureScore(sensor, label), "existing scores do not move");
+        Check(choose(machine, current) == choose(machine, released), "the HWiNFO sensor chosen today stays chosen");
+        for (auto [sensor, label] : machine) { sensors.push_back(sensor); labels.push_back(label); }
     }
+    for (auto sensor : sensors)
+        for (auto label : labels)
+            for (auto filter : {L"", L"core max", L"ccd", L"cpu [#0]"})
+                Check(CpuTemperatureScore(sensor, label, filter) == ReleasedCpuTemperatureScore(sensor, label, filter),
+                      "no HWiNFO reading changes its rank");
     for (bool tctlFirst : {true, false}) {
         std::vector<std::pair<const wchar_t*, const wchar_t*>> older{
             {L"CPU [#0]: AMD Ryzen 7 1800X", L"CPU (Tctl)"}, {L"CPU [#0]: AMD Ryzen 7 1800X", L"CPU (Tdie)"}};
@@ -168,6 +220,9 @@ void LhmSensorChoice() {
     Check(ChooseLhm({cpu("/amdcpu/0", {{"Package", "61.0"}, {"Core (Tctl/Tdie)", "58.0"}})}).cpu == 58, "Tctl/Tdie is one reading");
     Check(ChooseLhm({cpu("/intelcpu/0", {{"CPU Core #1", "66.0"}, {"CPU Core #1 Distance to TjMax", "34.0"}, {"CPU Package", "64.0"}, {"Core Max", "66.0"}})}).cpu == 64,
           "Intel uses the package temperature");
+    Check(ChooseLhm({cpu("/intelcpu/0", {{"CPU Core #1", "61.0"}, {"CPU Core #1 Distance to TjMax", "90.0"}, {"Core Average", "60.0"}, {"Core Max", "63.0"}})}).cpu == 63 &&
+              ChooseLhm({cpu("/intelcpu/0", {{"CPU Core #1", "61.0"}, {"CPU Core #1 Distance to TjMax", "90.0"}, {"Core Average", "60.0"}})}).cpu == 60,
+          "without a package temperature the summary of the cores is next, never a distance");
     Check(ChooseLhm({cpu("/amdcpu/0", {{"Core #1", "41.0"}, {"Core #2", "47.0"}, {"Core #3", "44.0"}})}).cpu == 47, "equal sensors give the hottest");
     Check(ChooseLhm({cpu("/intelcpu/0", {{"CPU Package", "51.0"}}), cpu("/intelcpu/1", {{"CPU Package", "57.0"}})}).cpu == 57, "the hottest of two processors");
     auto board = LhmHardware("Board", "/motherboard", {}, {cpu("/lpc/nct6798d/0", {{"CPU", "38.0"}, {"CPU Package", "39.0"}}, "Nuvoton CPU")});

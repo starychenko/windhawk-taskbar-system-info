@@ -347,10 +347,10 @@ zone aggregation** uses their average by default, or the hottest zone if selecte
 The Windows CPU fallback stays unavailable if the system exposes no thermal zones.
 
 HWiNFO, LibreHardwareMonitor and Core Temp are optional and are not bundled with
-the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)`,
-`CPU Package` or `Core Max`. Some older Ryzen and Threadripper processors list
-`Tctl` and `Tdie` separately, with `Tctl` 10-27°C higher; the mod then uses
-`Tdie`. GPU matching prefers `GPU Temperature` for the selected adapter. On a
+the mod. Automatic CPU matching prefers `CPU (Tctl/Tdie)`, `CPU Die (average)` or
+`CPU Package`. If LibreHardwareMonitor lists no package temperature, `Core Max`
+is next. Some older Ryzen and Threadripper processors list `Tctl` and `Tdie`
+separately, with `Tctl` 10-27°C higher; the mod then uses `Tdie`. GPU matching prefers `GPU Temperature` for the selected adapter. On a
 multi-GPU system, use the adapter and temperature filters if automatic matching
 picks the wrong sensor. The temperature filters apply to HWiNFO and
 LibreHardwareMonitor. If Windows has never supplied an adapter identity and no
