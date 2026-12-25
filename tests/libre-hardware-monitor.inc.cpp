@@ -278,10 +278,12 @@ void LhmSensorChoice() {
 
 // One long name over many sensors: a small answer that must stay cheap.
 std::string LhmExpensiveMachine() {
+    const std::string c = std::string(" ") + kDegree + "C";
     std::vector<std::string> sensors;
-    for (size_t i = 0; i < kLhmMaximumTemperatures; ++i)
-        sensors.push_back(LhmSensor("/gpu-nvidia/0/temperature/" + std::to_string(i), "GPU Core", std::string("48.0 ") + kDegree + "C"));
-    return LhmDocument({LhmHardware(std::string(400000, 'N') + " 4070", "/gpu-nvidia/0", sensors)});
+    for (size_t i = 1; i < kLhmMaximumTemperatures; ++i)
+        sensors.push_back(LhmSensor("/gpu-nvidia/0/temperature/" + std::to_string(i), "GPU Core", "48.0" + c));
+    return LhmDocument({LhmHardware("CPU", "/amdcpu/0", {LhmSensor("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "58.0" + c)}),
+                        LhmHardware(std::string(400000, 'N'), "/gpu-nvidia/0", sensors)});
 }
 void LhmBoundedWork() {
     auto measure = [](const std::string& document, const LhmRequest& request) {
@@ -409,6 +411,7 @@ class LoopbackServer {
 
   private:
     void Run() {
+        testThread = true;
         while (!stopping) {
             SOCKET client = accept(listener_, nullptr, nullptr);
             if (client == INVALID_SOCKET) return;
@@ -679,6 +682,25 @@ void LhmWorkerLifecycle() {
         while (Milliseconds(start) < 5000) { sample(); Sleep(20); }
         Check(server.connections == 2 && logged(L"503") == 1, "retries back off and repeat nothing in the log");
         Check(stop() < kPromptMilliseconds, "a stop during the pause is prompt");
+        fake::logLines.clear();
+    }
+
+    // Running out of memory is a failed attempt like any other, whether the
+    // answer or the request itself no longer fits.
+    for (size_t limit : {size_t{100000}, size_t{0}}) {
+        LoopbackServer server(Answers(HttpOk(LhmExpensiveMachine())));
+        useServer(server.Port());
+        settings.cpuTempSensor = L"a filter that is too long for the small string buffer";
+        largestAllocation = limit;
+        auto start = SampleTime::clock::now();
+        while (Milliseconds(start) < 3500) { Check(!sample().cpuTemp, "a failed request supplies nothing"); Sleep(20); }
+        Check(server.connections == (limit ? 2 : 0), "requests that run out of memory back off");
+        Check(logged(L"LibreHardwareMonitor") == 1 && logged(L"lack of memory") == 1, "running out of memory is logged once");
+        largestAllocation = SIZE_MAX;
+        settings.cpuTempSensor.clear();
+        useServer(server.Port());
+        Check(WaitUntil([&] { return sample().cpuTemp == 58; }), "a new request works once there is memory");
+        Check(stop() < kPromptMilliseconds, "a stop after failed requests is prompt");
         fake::logLines.clear();
     }
 
