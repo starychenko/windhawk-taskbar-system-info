@@ -16625,6 +16625,10 @@ bool TearDownTaskbarUi() {
 BOOL Wh_ModInit() {
     Wh_Log(L">");
     g_unloading = false;
+    // A drive that doesn't answer can keep this module loaded while the mod is
+    // turned off and on again; the hooks are gone by then.
+    g_taskbarViewHookAttempted = false;
+    g_taskbarViewDllLoaded = false;
     g_taskbarUiResourcesRegistered = false;
     g_uiTornDown = false;
     g_loadedRevokers.emplace();
