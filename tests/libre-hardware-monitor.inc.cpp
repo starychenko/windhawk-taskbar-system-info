@@ -268,6 +268,16 @@ void LhmSensorChoice() {
     twins[1] = gpu("/gpu-nvidia/1", {{"GPU Core", "71.0"}}, nvidia);
     auto filtered = ChooseLhm(twins, LhmFor(L"NVIDIA GeForce RTX 4070", L"", L"gpu-nvidia/1"));
     Check(filtered.gpu == 71 && !filtered.gpuAmbiguous, "the sensor identifier in the filter selects a twin");
+    auto withFilter = [&](const std::vector<string>& cards, const wchar_t* filter) { return ChooseLhm(cards, LhmFor(L"", L"", filter)).gpu; };
+    twins[0] = gpu("/gpu-nvidia/0", {{"GPU Core", "0.0"}, {"GPU Hot Spot", "55.0"}, {"GPU Memory Junction", "80.0"}}, nvidia);
+    Check(!withFilter(twins, L"gpu-nvidia/0") && withFilter(twins, L"gpu-nvidia/1") == 71,
+          "a card chosen by identifier never shows its hot spot or memory instead");
+    Check(!withFilter(twins, L"rtx 4070"), "a card chosen by name is not replaced by its twin");
+    Check(withFilter(twins, L"hot spot") == 55 && withFilter(twins, L"memory junction") == 80 && withFilter(twins, L"gpu-nvidia/0/temperature/2") == 80,
+          "hot spot and memory are shown when the filter names them");
+    std::vector<string> reversed{cpu("/amdcpu/0", {{"Core (Tctl/Tdie)", "58.0"}}, "AMD Ryzen 7 7700"),
+                                 gpu("/gpu-amd/0", {{"GPU Hot Spot", "66.0"}, {"GPU Memory", "72.0"}, {"GPU Core", "52.0"}}, radeon)};
+    Check(withFilter(reversed, L"gpu-amd/0") == 52 && withFilter(reversed, L"amd") == 52, "the order of the sensors and a processor of the same brand do not matter");
     std::vector<string> family{gpu("/gpu-nvidia/0", {{"GPU Core", "50.0"}}, "NVIDIA GeForce RTX 4070 Ti"), gpu("/gpu-nvidia/1", {{"GPU Core", "45.0"}}, nvidia)};
     Check(ChooseLhm(family, LhmFor(L"NVIDIA GeForce RTX 4070")).gpu == 45 && ChooseLhm(family, LhmFor(L"NVIDIA GeForce RTX 4070 Ti")).gpu == 50,
           "an exact name wins over a longer name that contains it");
