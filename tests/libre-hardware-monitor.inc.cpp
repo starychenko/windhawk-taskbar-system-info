@@ -610,3 +610,99 @@ void LhmWorkerLifecycle() {
     std::cout << "      slowest temperature sample next to LibreHardwareMonitor: " << slowest << " ms\n";
     fake::socketsAllowed = false;
 }
+
+// Every source value next to every program, then Automatic as they disappear.
+void TemperatureSourceMatrix() {
+    using enum TemperatureProvider;
+    ResetNativeTemperature();
+    TemperatureBench::Reset();
+    fake::socketsAllowed = true;
+    std::optional<LoopbackServer> server;
+    server.emplace(Answers(HttpOk(LhmMachine())));
+    ModSettings settings;
+    settings.lhmPort = server->Port();
+    auto publishHwInfo = [] {
+        SetMapping({Sensor(1, "CPU"), Sensor(2, "Test GPU")}, {Reading(0, 101, "CPU Package", 72), Reading(1, 102, "GPU Temperature", 55)});
+    };
+    auto publishGadget = [] {
+        fake::registry = {{L"Sensor0", L"CPU"}, {L"Label0", L"CPU Package"}, {L"ValueRaw0", L"71"}, {L"Value0", L"71 \u00B0C"},
+                          {L"Sensor1", L"Test GPU"}, {L"Label1", L"GPU Temperature"}, {L"ValueRaw1", L"54"}, {L"Value1", L"54 \u00B0C"}};
+        fake::TouchRegistry();
+    };
+    auto publishCoreTemp = [] { fake::namedMappings = {{L"CoreTempMappingObjectEx", CoreTempBlock(2, 1, {61, 63}).Bytes()}}; };
+    struct Expected { TemperatureProvider cpu; std::optional<double> cpuTemp; TemperatureProvider gpu; std::optional<double> gpuTemp; };
+    auto shows = [&](const Expected& expected) {
+        auto matches = [&] {
+            auto snapshot = CollectMetrics(settings);
+            return snapshot.cpuTempProvider == expected.cpu && snapshot.cpuTemp == expected.cpuTemp &&
+                   snapshot.gpuTempProvider == expected.gpu && snapshot.gpuTemp == expected.gpuTemp;
+        };
+        if (WaitUntil(matches) && matches()) return true;
+        auto snapshot = CollectMetrics(settings);
+        std::wcerr << L"CPU " << TemperatureProviderName(snapshot.cpuTempProvider) << L" " << snapshot.cpuTemp.value_or(-1)
+                   << L", GPU " << TemperatureProviderName(snapshot.gpuTempProvider) << L" " << snapshot.gpuTemp.value_or(-1) << L"\n";
+        return false;
+    };
+    publishHwInfo(); publishGadget(); publishCoreTemp();
+    using Source = TemperatureSource;
+    const std::pair<const wchar_t*, Expected> sources[] = {
+        {L"auto", {HwInfoSharedMemory, 72, HwInfoSharedMemory, 55}},
+        {L"hwinfoAuto", {HwInfoSharedMemory, 72, HwInfoSharedMemory, 55}},
+        {L"sharedMemory", {HwInfoSharedMemory, 72, HwInfoSharedMemory, 55}},
+        {L"gadgetRegistry", {HwInfoGadgetRegistry, 71, HwInfoGadgetRegistry, 54}},
+        {L"libreHardwareMonitor", {LibreHardwareMonitor, 58, LibreHardwareMonitor, 44}},
+        {L"coreTemp", {CoreTempSharedMemory, 63, None, {}}},
+        {L"windowsNative", {WindowsThermalZones, 50, WindowsD3dkmt, 53.5}},
+        {L"disabled", {None, {}, None, {}}},
+    };
+    for (const auto& [key, expected] : sources) {
+        settings.temperatureSource = ParseTemperatureSource(key);
+        StopLhmWorker();
+        g_nextCpuPdhCounterRetry = {};  // As the metrics thread does on a settings change.
+        EnsureCpuPdhQuery(settings);
+        fake::socketsOpened = 0; fake::openedMappings.clear();
+        Check(shows(expected), "each source shows its own readings");
+        bool usesLhm = settings.temperatureSource == Source::LibreHardwareMonitor;
+        Check((fake::socketsOpened > 0) == usesLhm && g_lhm.thread.has_value() == usesLhm, "only its own source connects to LibreHardwareMonitor");
+        Check(OpenedCoreTemp() == (settings.temperatureSource == Source::CoreTemp), "only its own source reads Core Temp");
+    }
+    Check(ParseTemperatureSource(L"") == Source::Auto && ParseTemperatureSource(L"unknown") == Source::Auto, "an unknown source means Automatic");
+
+    // Nothing but the chosen program is ever used in its place.
+    fake::mapping.clear(); fake::registry.clear(); fake::namedMappings.clear();
+    for (auto source : {Source::HwInfoAuto, Source::SharedMemory, Source::GadgetRegistry, Source::CoreTemp}) {
+        settings.temperatureSource = source;
+        auto snapshot = CollectMetrics(settings);
+        Check(!snapshot.cpuTemp && !snapshot.gpuTemp, "an explicit source without its program stays empty");
+    }
+
+    settings.temperatureSource = Source::Auto;
+    g_nextCpuPdhCounterRetry = {};
+    EnsureCpuPdhQuery(settings);
+    publishCoreTemp(); publishGadget();
+    Check(shows({HwInfoGadgetRegistry, 71, HwInfoGadgetRegistry, 54}), "Automatic: HWiNFO Gadget after Shared Memory");
+    fake::registry.erase(L"Sensor1");
+    StopLhmWorker(); fake::socketsOpened = 0;
+    Check(shows({HwInfoGadgetRegistry, 71, WindowsD3dkmt, 53.5}) && fake::socketsOpened == 0 && !g_lhm.thread,
+          "Automatic: Windows supplies a missing GPU temperature without any connection");
+    fake::registry.clear();
+    Check(shows({LibreHardwareMonitor, 58, WindowsD3dkmt, 53.5}), "Automatic: LibreHardwareMonitor supplies the CPU, Windows the GPU");
+    kmtQueryStatus = kStatusNotSupported; g_gpuTemperatureRetry = {};
+    Check(shows({LibreHardwareMonitor, 58, LibreHardwareMonitor, 44}), "Automatic: LibreHardwareMonitor also covers a card Windows cannot read");
+    server.reset(); StopLhmWorker();
+    Check(shows({CoreTempSharedMemory, 63, None, {}}), "Automatic: Core Temp without LibreHardwareMonitor");
+    fake::namedMappings.clear();
+    Check(shows({WindowsThermalZones, 50, None, {}}), "Automatic: thermal zones come last");
+    publishHwInfo(); g_hwInfoSharedMemoryCache = {};
+    Check(shows({HwInfoSharedMemory, 72, HwInfoSharedMemory, 55}), "Automatic: HWiNFO takes over again");
+
+    Check(ParseLhmPort(8085) == 8085 && ParseLhmPort(1) == 1 && ParseLhmPort(65535) == 65535, "every real port is accepted");
+    for (int invalid : {0, -1, 65536, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()})
+        Check(ParseLhmPort(invalid) == 8085, "an impossible port means the default");
+    fake::socketsAllowed = false;
+    TemperatureBench::Reset();
+    g_d3dkmtEnumAdapters2 = nullptr;
+    g_d3dkmtOpenAdapterFromLuid = nullptr;
+    g_d3dkmtCloseAdapter = nullptr;
+    g_d3dkmtQueryAdapterInfo = nullptr;
+}

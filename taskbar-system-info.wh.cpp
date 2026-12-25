@@ -743,8 +743,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - gpuAdapter: ""
   $name: GPU adapter filter
   $name:uk-UA: Відеокарта
-  $description: "Optional partial Windows adapter name for multi-GPU systems. Empty selects the adapter with the most dedicated VRAM. GPU usage, VRAM and automatic HWiNFO matching follow this adapter."
-  $description:uk-UA: "Необовязкова частина назви адаптера Windows для систем із кількома GPU. Порожнє значення вибирає адаптер з найбільшим обсягом VRAM. Навантаження, VRAM і автоматичний вибір HWiNFO привязуються до цього адаптера."
+  $description: "Optional partial Windows adapter name for multi-GPU systems. Empty selects the adapter with the most dedicated VRAM. GPU usage, VRAM and the automatic choice of a temperature sensor follow this adapter."
+  $description:uk-UA: "Необов'язкова частина назви адаптера Windows для систем із кількома GPU. Порожнє значення вибирає адаптер з найбільшим обсягом VRAM. Навантаження, VRAM і автоматичний вибір датчика температури прив'язані до цього адаптера."
 
 - gpuMemoryMode: auto
   $name: GPU memory type
@@ -763,13 +763,15 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - temperatureSource: auto
   $name: Temperature source
   $name:uk-UA: Джерело температури
-  $description: "Automatic is recommended: it tries both HWiNFO interfaces, then LibreHardwareMonitor and Core Temp, then Windows D3DKMT for a missing GPU reading and Windows thermal zones for a missing CPU reading. Disabled hides both temperature fields and frees their space. External monitors are optional but must be running and configured as explained on the Details page."
-  $description:uk-UA: "Рекомендовано Автоматично: режим перевіряє обидва інтерфейси HWiNFO, далі LibreHardwareMonitor і Core Temp, потім Windows D3DKMT для відсутньої температури GPU та термозони Windows для CPU. Вимкнено приховує обидва поля температури та звільняє їхнє місце. Зовнішні монітори необовязкові, але мають працювати й бути налаштовані за інструкцією на сторінці Деталі."
+  $description: "Automatic is recommended. It reads HWiNFO first. A missing GPU temperature then comes from Windows or LibreHardwareMonitor, a missing CPU temperature from LibreHardwareMonitor, Core Temp or Windows thermal zones. Every other choice reads only the source it names. Core Temp has no GPU temperature, so that field shows --°C. Disabled hides both temperature fields and frees their space. The Details page explains how to set up each program."
+  $description:uk-UA: "Рекомендовано Автоматично. Спочатку мод читає HWiNFO. Якщо немає температури GPU, він бере її з Windows або LibreHardwareMonitor, а температуру CPU - з LibreHardwareMonitor, Core Temp або термозон Windows. Кожен інший варіант читає лише вказане джерело. Core Temp не має температури GPU, тому в її полі буде --°C. Вимкнено приховує обидва поля температури та звільняє їхнє місце. Як налаштувати кожну програму, описано на сторінці Деталі."
   $options:
   - auto: Automatic
   - hwinfoAuto: HWiNFO automatic
   - sharedMemory: HWiNFO Shared Memory
   - gadgetRegistry: HWiNFO Gadget Registry
+  - libreHardwareMonitor: LibreHardwareMonitor
+  - coreTemp: Core Temp (CPU only)
   - windowsNative: Windows native (ACPI CPU + D3DKMT GPU)
   - disabled: Disabled
   $options:uk-UA:
@@ -777,8 +779,16 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   - hwinfoAuto: HWiNFO автоматично
   - sharedMemory: HWiNFO Shared Memory
   - gadgetRegistry: HWiNFO Gadget Registry
+  - libreHardwareMonitor: LibreHardwareMonitor
+  - coreTemp: Core Temp (лише CPU)
   - windowsNative: Системні датчики Windows (ACPI CPU + D3DKMT GPU)
   - disabled: Вимкнено
+
+- libreHardwareMonitorPort: 8085
+  $name: LibreHardwareMonitor port
+  $name:uk-UA: Порт LibreHardwareMonitor
+  $description: "Port of the web server in LibreHardwareMonitor, from 1 to 65535. Change it only if you changed it there. The mod connects only to this computer. An invalid number means 8085."
+  $description:uk-UA: "Порт вебсервера LibreHardwareMonitor, від 1 до 65535. Змінюйте його, лише якщо змінили порт у самій програмі. Мод підключається тільки до цього комп'ютера. Якщо число некоректне, використовується 8085."
 
 - windowsThermalZoneFilter: ""
   $name: Windows thermal zone filter
@@ -801,14 +811,14 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - cpuTempSensor: ""
   $name: CPU temperature sensor filter
   $name:uk-UA: Датчик температури CPU
-  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, CPU Package, or Core Max. Set this only when automatic selection chooses the wrong sensor."
-  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die, CPU Package або Core Max. Заповнюйте лише коли автоматично вибрано не той датчик."
+  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects CPU (Tctl/Tdie), CPU Die, CPU Package, or Core Max. Set this only when automatic selection chooses the wrong sensor. The filter is not used for Core Temp and Windows."
+  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає CPU (Tctl/Tdie), CPU Die, CPU Package або Core Max. Заповнюйте лише коли автоматично вибрано не той датчик. Для Core Temp і Windows фільтр не використовується."
 
 - gpuTempSensor: ""
   $name: GPU temperature sensor filter
   $name:uk-UA: Датчик температури GPU
-  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects GPU Temperature for the selected Windows adapter. Set this only when automatic selection chooses the wrong sensor."
-  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає GPU Temperature для вибраного адаптера Windows. Заповнюйте лише коли автоматично вибрано не той датчик."
+  $description: "Optional partial HWiNFO or LibreHardwareMonitor sensor name. Empty automatically selects the GPU temperature of the selected Windows adapter. Set this only when automatic selection chooses the wrong sensor or two identical cards have to be told apart: LibreHardwareMonitor also accepts an identifier such as gpu-nvidia/1."
+  $description:uk-UA: "Необов'язкова частина назви датчика HWiNFO або LibreHardwareMonitor. Порожнє значення автоматично вибирає температуру GPU вибраного адаптера Windows. Заповнюйте, лише коли автоматично вибрано не той датчик або треба розрізнити дві однакові відеокарти: для LibreHardwareMonitor підходить і ідентифікатор, наприклад gpu-nvidia/1."
 */
 // ==/WindhawkModSettings==
 
@@ -915,6 +925,8 @@ enum class TemperatureSource {
     HwInfoAuto,
     SharedMemory,
     GadgetRegistry,
+    LibreHardwareMonitor,
+    CoreTemp,
     WindowsNative,
     Disabled,
 };
@@ -1199,6 +1211,12 @@ TemperatureSource ParseTemperatureSource(const std::wstring& value) {
     if (value == L"gadgetRegistry") {
         return TemperatureSource::GadgetRegistry;
     }
+    if (value == L"libreHardwareMonitor") {
+        return TemperatureSource::LibreHardwareMonitor;
+    }
+    if (value == L"coreTemp") {
+        return TemperatureSource::CoreTemp;
+    }
     if (value == L"windowsNative") {
         return TemperatureSource::WindowsNative;
     }
@@ -1206,6 +1224,10 @@ TemperatureSource ParseTemperatureSource(const std::wstring& value) {
         return TemperatureSource::Disabled;
     }
     return TemperatureSource::Auto;
+}
+
+int ParseLhmPort(int value) {
+    return value >= 1 && value <= 65535 ? value : kDefaultLhmPort;
 }
 
 ThermalZoneAggregation ParseThermalZoneAggregation(
@@ -1237,6 +1259,8 @@ void LoadSettings() {
         ParseGpuMemoryMode(GetStringSetting(L"gpuMemoryMode"));
     settings.temperatureSource =
         ParseTemperatureSource(GetStringSetting(L"temperatureSource"));
+    settings.lhmPort =
+        ParseLhmPort(Wh_GetIntSetting(L"libreHardwareMonitorPort"));
     settings.cpuTempSensor = GetStringSetting(L"cpuTempSensor");
     settings.gpuTempSensor = GetStringSetting(L"gpuTempSensor");
     settings.windowsThermalZoneFilter =
@@ -3768,7 +3792,8 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
     std::optional<std::wstring> gpuAdapterName;
     HwInfoTemperatureDiagnostics hwInfoDiagnostics;
     bool usedHwInfo = false;
-    if (settings.temperatureSource != TemperatureSource::WindowsNative &&
+    if (settings.temperatureSource != TemperatureSource::CoreTemp &&
+        settings.temperatureSource != TemperatureSource::WindowsNative &&
         settings.temperatureSource != TemperatureSource::Disabled) {
         gpuAdapterName = ResolveGpuTemperatureAdapterName(settings);
     }
@@ -3783,6 +3808,14 @@ void ReadTemperatures(MetricsSnapshot& snapshot,
             usedHwInfo = true;
             ReadHwInfoGadgetRegistry(snapshot, settings, gpuAdapterName,
                                      hwInfoDiagnostics);
+            break;
+
+        case TemperatureSource::LibreHardwareMonitor:
+            ReadLibreHardwareMonitor(snapshot, settings, gpuAdapterName);
+            break;
+
+        case TemperatureSource::CoreTemp:
+            ReadCoreTempSharedMemory(snapshot);
             break;
 
         case TemperatureSource::WindowsNative:

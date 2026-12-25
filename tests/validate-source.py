@@ -178,7 +178,7 @@ def main() -> int:
             assert f"'{library}'" in script, f"{script_path.name} misses {library}"
 
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 35, f"Expected 35 settings, got {len(settings)}"
+    assert len(settings) == 36, f"Expected 36 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -244,6 +244,8 @@ def main() -> int:
         "hwinfoAuto",
         "sharedMemory",
         "gadgetRegistry",
+        "libreHardwareMonitor",
+        "coreTemp",
         "windowsNative",
         "disabled",
     }
@@ -253,6 +255,13 @@ def main() -> int:
         assert {
             str(next(iter(option))) for option in options if isinstance(option, dict)
         } == expected_temperature_sources
+
+    lhm_port = next(item for item in settings if "libreHardwareMonitorPort" in item)
+    assert lhm_port["libreHardwareMonitorPort"] == 8085
+    assert "constexpr int kDefaultLhmPort = 8085;" in source
+    for item in settings:
+        key = next(key for key in item if not key.startswith("$"))
+        assert f'Setting(L"{key}")' in source, f"The setting {key} is never read"
 
     thermal_zone_aggregation = next(
         item for item in settings if "windowsThermalZoneAggregation" in item
@@ -354,6 +363,17 @@ def main() -> int:
         source.index("void ReadTemperatures(") : source.index("uint64_t FileTimeValue(", source.index("void ReadTemperatures("))
     ]
     assert "case TemperatureSource::HwInfoAuto:" in temperature_dispatch
+    # An explicit source reads its own provider and nothing else.
+    for source_case, reader in (
+        ("SharedMemory", "ReadHwInfoSharedMemory"),
+        ("GadgetRegistry", "ReadHwInfoGadgetRegistry"),
+        ("LibreHardwareMonitor", "ReadLibreHardwareMonitor"),
+        ("CoreTemp", "ReadCoreTempSharedMemory"),
+    ):
+        body = temperature_dispatch.split(f"case TemperatureSource::{source_case}:", 1)[
+            1
+        ].split("break;", 1)[0]
+        assert re.findall(r"\bRead\w+", body) == [reader], source_case
     assert "ResolveGpuTemperatureAdapterName(settings)" in temperature_dispatch
     assert "ReadHwInfoTemperatures(snapshot, settings, gpuAdapterName," in temperature_dispatch
     assert "LogHwInfoGpuTemperatureMismatch" in temperature_dispatch

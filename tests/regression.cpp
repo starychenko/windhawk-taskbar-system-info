@@ -1731,6 +1731,8 @@ int main() {
         std::cout << "PASS: LibreHardwareMonitor client over loopback: refusal, silence, limits and cancellation\n";
         LhmWorkerLifecycle();
         std::cout << "PASS: LibreHardwareMonitor worker: demand, freshness, backoff, log and prompt stop\n";
+        TemperatureSourceMatrix();
+        std::cout << "PASS: every temperature source, Automatic order and the LibreHardwareMonitor port\n";
         MoveWindowLifecycle();
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();
