@@ -150,7 +150,7 @@ def main() -> int:
 
     expected = {
         "id": "taskbar-system-info",
-        "version": "1.9.0",
+        "version": "1.9.1",
         "author": "Yevhenii Starychenko",
         "github": "https://github.com/starychenko",
         "license": "GPL-3.0",
@@ -368,8 +368,7 @@ def main() -> int:
         source.index("std::wstring FormatCapacity(") :
         source.index("enum class AlertLevel")
     ]
-    assert "totalGb < 4.0" in format_capacity
-    assert "std::abs(totalGb - roundedTotalGb) >= 0.05" in format_capacity
+    assert "totalGb < 4.0 ? 0.05 : 0.15" in format_capacity
     assert "FormatFixed(totalGb, totalDecimals)" in format_capacity
 
     shared_memory_reader = source[
@@ -564,6 +563,9 @@ def main() -> int:
     assert "IsReadyTaskbarFrame" in source
     assert "FrameworkElement FindTaskbarFrame(HWND taskbarWindow)" in source
     assert source.count('winrt::get_class_name(child) == L"Taskbar.TaskbarFrame"') == 1
+    # Windows 11 26H2 returns the frame itself as the XAML root content.
+    assert "if (isTaskbarFrame(content))" in source
+    assert source.count("kTaskbarTreeDepth") == 3
     assert "ApplyWidgetToTaskbarWindow(targetWindow)" in source
     assert "ApplyOnTaskbarThread(nullptr, false, targetWindow)" in source
 

@@ -113,6 +113,14 @@ void HistoryAndScheduling() {
     Check(Near(WidgetHeightForTaskbar(std::numeric_limits<double>::quiet_NaN()), 38),
           "invalid layout measurement must not propagate");
     Check(FormatCapacity(0.4, 0.5, true) == L"0.4/0.5G", "512 MiB capacity must not show zero");
+    Check(FormatCapacity(15.1, 15.6719, true) == L"15.1/15.7G",
+          "fractional VRAM total must not round up to a whole card");
+    Check(FormatCapacity(2.3, 24.0, true) == L"2.3/24G", "whole total stays without decimals");
+    Check(FormatCapacity(62.1, 95.75, true) == L"62.1/95.8G", "fractional RAM total keeps one decimal");
+    Check(FormatCapacity(23.3, 63.9124, true) == L"23.3/64G" &&
+              FormatCapacity(2.3, 23.9427, true) == L"2.3/24G",
+          "a small firmware reservation must still read as the installed size");
+    Check(FormatCapacity(1.0, 3.93, true) == L"1.0/3.9G", "small totals keep the finer threshold");
     const char* locale = std::setlocale(LC_NUMERIC, nullptr);
     std::string originalLocale = locale ? locale : "C";
     // Windows locale name; if unavailable, the ordinary checks still run.
@@ -1578,6 +1586,61 @@ void WindowNotifications() {
     DestroyWindow(window);
     UnregisterClassW(cls.lpszClassName, cls.hInstance);
 }
+
+// A taskbar window without XAML keeps every attempt failing. The production
+// worker, dispatch and failure record are real; only its waits expire at once.
+void PlacementRetryReport() {
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = DefWindowProcW;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpszClassName = L"Shell_TrayWnd";
+    Check(RegisterClassW(&cls) != 0, "register hidden taskbar window");
+    HWND window = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP,
+                                  0, 0, 1, 1, nullptr, nullptr, cls.hInstance, nullptr);
+    Check(window != nullptr, "create hidden taskbar window");
+    ResetPlacementRetryState();
+    Check(!ApplyOnTaskbarThread(), "a taskbar without XAML must not accept the widget");
+    fake::instantEvent = g_placementRetryWakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    fake::announcedRetries.clear();
+    StartPlacementRetryWorker();
+    auto pumpUntil = [](auto&& done) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        }
+        return done();
+    };
+    bool enough = pumpUntil([] {
+        std::lock_guard lock(fake::retryMutex);
+        return fake::retryWaits.size() >= 33;
+    });
+    g_stopPlacementRetryWorker = true;
+    bool stopped = pumpUntil([] { return !g_placementRetryWorkerRunning; });
+    StopPlacementRetryWorker();
+    fake::instantEvent = nullptr;
+    const auto& waits = fake::retryWaits;
+    Check(enough && stopped && waits.front() == 1000 && waits[29] == 1000 && waits[30] == 30000,
+          "startup worker retries every second, then every 30 seconds");
+    Check(fake::announcedRetries.size() == waits.size(), "every failed attempt is logged once");
+    for (size_t i = 0; i < waits.size(); ++i)
+        Check(fake::announcedRetries[i] * 1000 == waits[i],
+              "the log must announce the delay the retry worker really waits");
+    // Without the worker only the UI timer retries, with its own backoff.
+    ResetPlacementRetryState();
+    fake::announcedRetries.clear();
+    // Seven failures pass the worker's 30 seconds, so a stale interval shows up.
+    for (int i = 0; i < 7; ++i) RecordPlacementFailure(window);
+    Check(fake::announcedRetries == std::vector<DWORD>{1, 2, 4, 8, 16, 32, 60}, "the UI timer backoff is still announced");
+    Check(RemoveTaskbarNotifications(), "detach the notification handler of the hidden taskbar");
+    ResetPlacementRetryState();
+    g_placementApplyPending = g_placementIsFallback = false;
+    g_taskbarUiResourcesRegistered = false;
+    g_taskbarThreadId = 0;
+    DestroyWindow(window);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+}
 } // namespace
 
 int main() {
@@ -1619,6 +1682,8 @@ int main() {
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();
         std::cout << "PASS: native hidden-window notification and detach lifecycle\n";
+        PlacementRetryReport();
+        std::cout << "PASS: placement retry log matches the worker's real delays\n";
         std::cout << checks << " behavioral checks passed (synthetic providers, no Explorer injection).\n";
         return 0;
     } catch (const std::exception& error) {

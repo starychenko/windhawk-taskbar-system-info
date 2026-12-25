@@ -1,4 +1,18 @@
 void CheckSelectedContent(const WidgetElements& view, const WidgetLayout& layout) {
+    if (layout.mode == WidgetLayoutMode::CompactOneRow) {
+        // Resolved line metrics (issue 30) and equal label gaps (issue 31),
+        // for the primary widget and for copies on other taskbars.
+        for (int index : {0, 1, 3, 4, 6, 7, 9, 10})
+            if (view.texts[index].BaselineOffset() < view.texts[index].FontSize())
+                throw std::runtime_error("One-row text uses fallback line metrics and sits above native labels");
+        double smallest = 1000, largest = 0;
+        for (int index : {0, 3, 6, 9}) {
+            double spare = layout.cells[index].Width - view.texts[index].DesiredSize().Width;
+            smallest = std::min(smallest, spare); largest = std::max(largest, spare);
+        }
+        if (largest - smallest > 1.01)
+            throw std::runtime_error("One-row label gaps differ by more than rounding");
+    }
     for (int index : {2, 8}) {
         if (view.texts[index].Visibility() != (layout.showTemperatures ? Visibility::Visible : Visibility::Collapsed))
             throw std::runtime_error("Temperature visibility differs from selected content");
@@ -39,6 +53,7 @@ void SecondaryPreferenceChecks(SecondaryWidget& copy, Grid root,
         settings->temperatureSource = temperatures ? TemperatureSource::Auto : TemperatureSource::Disabled;
         settings->showCpuGraph = (graphs & 1) != 0; settings->showGpuGraph = (graphs & 2) != 0;
         copy.settings = settings;
+        copy.styled = false; // as after a real settings change
         for (double width : {1800., 320., 1800.}) {
             root.Width(width);
             root.Measure(Size{static_cast<float>(width), 48});
@@ -65,9 +80,73 @@ void SecondaryPreferenceChecks(SecondaryWidget& copy, Grid root,
     std::wcout << L"PASS: " << cases << L" secondary preference/visibility/shrink/restore cases on its owner thread\n";
 }
 
+// Compare drawn pixels, not only layout numbers: the one-row label must share
+// the bottom row of an ordinary centered taskbar label beside it.
+void OneRowBaselineChecks(Grid frame, Grid root,
+                          std::shared_ptr<const ModSettings> original,
+                          const std::wstring& folder) {
+    auto held = root.Background();
+    root.Background(SolidColorBrush(Color{255, 0, 0, 0}));
+    TextBlock label;
+    label.Text(L"RAM"); label.FontWeight(Text::FontWeights::SemiBold());
+    label.FontFamily(Media::FontFamily(L"Segoe UI Variable"));
+    label.Foreground(SolidColorBrush(Color{255, 255, 255, 255}));
+    label.HorizontalAlignment(HorizontalAlignment::Right);
+    label.VerticalAlignment(VerticalAlignment::Center);
+    root.Children().Append(label);
+    // Fractional scales round the host and the text separately.
+    double scale = root.XamlRoot().RasterizationScale();
+    int tolerance = scale == std::floor(scale) ? 0 : 1, cases = 0;
+    for (int fontSize : {9, 11, 12, 13}) for (int height : {30, 32, 40, 48}) {
+        auto settings = std::make_shared<ModSettings>(*original);
+        settings->preferredLayout = WidgetLayoutMode::CompactOneRow;
+        settings->showNetwork = true; settings->fontSize = fontSize; settings->leftOffset = 6;
+        g_settings = settings; label.FontSize(fontSize);
+        float width = 1000, h = static_cast<float>(height);
+        frame.Width(width); root.Width(width); frame.Height(h); root.Height(h);
+        frame.Measure(Size{width, h}); frame.Arrange(Rect{0, 0, width, h}); frame.UpdateLayout();
+        // The second pass restyles an unchanged layout.
+        for (int pass = 0; pass < 2; ++pass) {
+            ApplyWidgetSettings(); PublishDocumentationSamples(); frame.UpdateLayout(); Pump();
+        }
+        if (!g_widgetLayout || g_widgetLayout->mode != WidgetLayoutMode::CompactOneRow)
+            throw std::runtime_error("Baseline fixture did not select one row");
+        CheckSelectedContent(PrimaryElements(), *g_widgetLayout);
+        Windows::UI::Xaml::Media::Imaging::RenderTargetBitmap bitmap;
+        Finish(bitmap.RenderAsync(root));
+        auto buffer = Finish(bitmap.GetPixelsAsync());
+        std::vector<uint8_t> pixels(buffer.Length());
+        Windows::Storage::Streams::DataReader::FromBuffer(buffer).ReadBytes(pixels);
+        int stride = bitmap.PixelWidth();
+        double pixel = stride / static_cast<double>(width);
+        auto bottom = [&](TextBlock text) {
+            auto bounds = text.TransformToVisual(root).TransformBounds(
+                {0, 0, static_cast<float>(text.ActualWidth()), static_cast<float>(text.ActualHeight())});
+            int left = static_cast<int>(bounds.X * pixel), right = static_cast<int>((bounds.X + bounds.Width) * pixel);
+            for (int y = bitmap.PixelHeight() - 1; y >= 0; --y)
+                for (int x = left; x < std::min(right, stride); ++x)
+                    if (pixels[4 * (y * stride + x) + 1] > 90) return y;
+            return -1;
+        };
+        int widget = bottom(g_ramLabel), native = bottom(label);
+        if (fontSize == 12 && height == 32) SaveImage(root, folder, L"one-row-baseline-12-32.png");
+        if (widget < 0 || native < 0 || std::abs(widget - native) > tolerance) {
+            std::wcerr << L"BASELINE font=" << fontSize << L" height=" << height << L" widget-row=" << widget
+                       << L" label-row=" << native << L"\n";
+            throw std::runtime_error("One-row text is not on the native label baseline");
+        }
+        ++cases;
+    }
+    uint32_t index = 0;
+    if (root.Children().IndexOf(label, index)) root.Children().RemoveAt(index);
+    root.Background(held); g_settings = original;
+    std::wcout << L"PASS: " << cases << L" one-row baselines match a centered native-style label, scale " << scale << L"\n";
+}
+
 void PrimaryPreferenceChecks(Grid frame, Grid root,
                              std::shared_ptr<const ModSettings> original,
                              const std::wstring& folder) {
+    OneRowBaselineChecks(frame, root, original, folder);
     int cases = 0;
     double baselineWidth = 0;
     for (auto mode : {WidgetLayoutMode::Full, WidgetLayoutMode::NoGraphs,
