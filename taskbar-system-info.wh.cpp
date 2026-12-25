@@ -307,8 +307,9 @@ What the panel cannot know:
   grows from the right edge after opening.
 - Windows shows the exact disk speed of each app only to an administrator. The
   panel names an app only when the disk is busy and one app clearly leads.
-- A missing reading is shown as `-` or **Sensor not found**, never as zero.
-  Temperatures come from the sources described below.
+- A missing reading is shown as `-`, **none** or **Sensor not found**, never as
+  zero. The temperature of a disk comes from the drive itself, the others from
+  the sources described below.
 
 The panel only shows information. It cannot end a process and shows no file
 paths. It follows the light, dark and high-contrast themes and speaks Ukrainian
@@ -14329,6 +14330,7 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <VisualState x:Name='Unchecked'/><VisualState x:Name='Indeterminate'/>
 </VisualStateGroup>
 </VisualStateManager.VisualStateGroups>
+<Border BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' CornerRadius='4'/>
 <Border x:Name='Fill' Background='{StaticResource Hover}' BorderBrush='{StaticResource HoverEdge}' BorderThickness='1' CornerRadius='4' Opacity='0'/>
 <Border x:Name='Chosen' Background='{StaticResource Selected}' CornerRadius='4' Opacity='0'>
 <Rectangle Width='3' Height='16' RadiusX='1.5' RadiusY='1.5' Fill='{StaticResource Accent}' HorizontalAlignment='Left' VerticalAlignment='Center'/>
@@ -14338,7 +14340,7 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 </ControlTemplate>
 <Style x:Key='FlatButton' TargetType='ButtonBase'>
 <Setter Property='Template' Value='{StaticResource Flat}'/>
-<Setter Property='Background' Value='Transparent'/>
+<Setter Property='Background' Value='Transparent'/><Setter Property='BorderBrush' Value='Transparent'/>
 <Setter Property='MinWidth' Value='0'/><Setter Property='MinHeight' Value='0'/>
 <Setter Property='HorizontalAlignment' Value='Stretch'/>
 <Setter Property='HorizontalContentAlignment' Value='Stretch'/>
@@ -14374,8 +14376,9 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <Grid x:Name='IconBox' Width='26' Height='16'>
 <Image x:Name='Icon' Width='16' Height='16' HorizontalAlignment='Left'/>
 <Path x:Name='Outline' Stroke='{StaticResource Text2}' HorizontalAlignment='Left' Data='M3.5,2.5H12.5A2,2,0,0,1,14.5,4.5V11.5A2,2,0,0,1,12.5,13.5H3.5A2,2,0,0,1,1.5,11.5V4.5A2,2,0,0,1,3.5,2.5ZM1.5,6H14.5'/>
+<TextBlock x:Name='Gear' Style='{StaticResource Glyph}' FontSize='16' Text='&#xE713;' HorizontalAlignment='Left' Visibility='Collapsed'/>
 </Grid>
-<TextBlock Grid.Column='1' Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
+<TextBlock x:Name='Caption' Grid.Column='1' Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
 <TextBlock x:Name='Second' Grid.Column='2' Style='{StaticResource Small}' Margin='8,0,0,0'/>
 <TextBlock x:Name='Main' Grid.Column='3' Style='{StaticResource Body}' HorizontalAlignment='Right'/>
 <TextBlock x:Name='Chevron' Margin='0,-2,0,2' Grid.Column='4' Style='{StaticResource Glyph}' FontSize='10' HorizontalAlignment='Center'/>
@@ -14385,7 +14388,7 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <DataTemplate x:Key='Part'>
 <Grid Height='24' Padding='34,0,8,0'>
 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
-<TextBlock Style='{StaticResource Small}' Foreground='{StaticResource Text1}'><Run x:Name='Label'/><Run x:Name='Note' Foreground='{StaticResource Text2}'/></TextBlock>
+<TextBlock x:Name='Caption' Style='{StaticResource Small}' Foreground='{StaticResource Text1}'><Run x:Name='Label'/><Run x:Name='Note' Foreground='{StaticResource Text2}'/></TextBlock>
 <TextBlock x:Name='Second' Grid.Column='1' Style='{StaticResource Small}' Margin='8,0,0,0'/>
 <TextBlock x:Name='Main' Grid.Column='2' Style='{StaticResource Small}' Foreground='{StaticResource Text1}' HorizontalAlignment='Right'/>
 </Grid>
@@ -14394,7 +14397,11 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <Grid Height='52' Margin='8,0,8,0' BorderBrush='{StaticResource Divider}'>
 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='76'/><ColumnDefinition Width='84'/><ColumnDefinition Width='27'/></Grid.ColumnDefinitions>
 <StackPanel VerticalAlignment='Center'>
-<TextBlock Style='{StaticResource Body}'><Run x:Name='Label'/><Run x:Name='Note' FontSize='12' Foreground='{StaticResource Text2}'/></TextBlock>
+<Grid HorizontalAlignment='Left'>
+<Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+<TextBlock x:Name='Caption' Style='{StaticResource Body}'><Run x:Name='Label'/></TextBlock>
+<TextBlock Grid.Column='1' Style='{StaticResource Small}' Margin='0,2,0,0'><Run x:Name='Note'/></TextBlock>
+</Grid>
 <Border Width='150' Height='4' CornerRadius='2' Margin='0,3,0,0' HorizontalAlignment='Left' Background='{StaticResource Lines}'>
 <Border x:Name='Used' CornerRadius='2' HorizontalAlignment='Left' Background='{StaticResource Accent}'/>
 </Border>
@@ -14407,7 +14414,7 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <Grid.ColumnDefinitions><ColumnDefinition Width='184'/><ColumnDefinition/></Grid.ColumnDefinitions>
 <Grid Padding='8'>
 <Grid.RowDefinitions><RowDefinition/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
-<ScrollViewer IsTabStop='False' VerticalScrollBarVisibility='Hidden'>
+<ScrollViewer IsTabStop='False' VerticalScrollBarVisibility='Auto'>
 <StackPanel x:Name='Rail' Spacing='4' TabFocusNavigation='Once'>
 <Grid x:Name='VramRow' Height='24' Padding='14,0,12,0'>
 <TextBlock x:Name='VramLabel' Style='{StaticResource Small}'/>
@@ -14437,7 +14444,7 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <TextBlock x:Name='Hardware' Style='{StaticResource Small}'/>
 <TextBlock x:Name='Peak' Grid.Column='1' Style='{StaticResource Small}'/>
 </Grid>
-<Canvas Width='354' Height='112' Margin='0,6,0,0' HorizontalAlignment='Left'>
+<Canvas x:Name='Graph' Width='354' Height='112' Margin='0,6,0,0' HorizontalAlignment='Left'>
 <Rectangle Canvas.Top='1' Width='354' Height='1' Fill='{StaticResource Lines}'/>
 <Rectangle Canvas.Top='56' Width='354' Height='1' Fill='{StaticResource Lines}'/>
 <Rectangle Canvas.Top='111' Width='354' Height='1' Fill='{StaticResource Lines}'/>
@@ -14453,8 +14460,8 @@ xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='598'>
 <Rectangle x:Name='LimitMark' Canvas.Left='352' Width='8' Height='1.5' Fill='{StaticResource Critical}'/>
 <TextBlock x:Name='LimitLabel' Canvas.Left='362' Style='{StaticResource Small}' Foreground='{StaticResource Critical}'/>
 </Canvas>
-<StackPanel Orientation='Horizontal' Spacing='16' Height='16' Margin='0,6,0,0'>
-<StackPanel Orientation='Horizontal' Spacing='6'><Rectangle Width='14' Height='2' Fill='{StaticResource Accent}'/><TextBlock x:Name='TotalLegend' Style='{StaticResource Small}'/></StackPanel>
+<StackPanel x:Name='Legend' Orientation='Horizontal' Spacing='16' Height='16' Margin='0,6,0,0'>
+<StackPanel x:Name='TotalLegendBox' Orientation='Horizontal' Spacing='6'><Rectangle Width='14' Height='2' Fill='{StaticResource Accent}'/><TextBlock x:Name='TotalLegend' Style='{StaticResource Small}'/></StackPanel>
 <StackPanel x:Name='AppLegendBox' Orientation='Horizontal' Spacing='6'><Border Width='10' Height='10' CornerRadius='2' Background='{StaticResource AppFill}' BorderBrush='{StaticResource Accent}' BorderThickness='1'/><TextBlock x:Name='AppLegend' Style='{StaticResource Small}' MaxWidth='136'/></StackPanel>
 <StackPanel x:Name='TemperatureLegendBox' Orientation='Horizontal' Spacing='6'><Line X2='15' Y1='1' Y2='1' VerticalAlignment='Center' Stroke='{StaticResource Text2}' StrokeThickness='2' StrokeDashArray='2,1'/><TextBlock x:Name='TemperatureLegend' Style='{StaticResource Small}'/></StackPanel>
 </StackPanel>
@@ -14486,6 +14493,9 @@ constexpr double kPanelHeight = 540.0;
 constexpr double kPanelGap = 12.0;  // To the taskbar and the screen edges.
 constexpr double kPanelTopHeight = 266.0;  // Everything above the list.
 constexpr double kPanelGraphWidth = 354;
+constexpr double kPanelGraphHeight = 140.0;  // With its legend.
+constexpr double kPanelLowHeight = 400.0;    // The list needs that room more.
+constexpr double kPanelRailText = 142.0;
 constexpr double kPanelRowHeight = 32.0;
 constexpr double kPanelPartHeight = 24.0;
 constexpr double kPanelDriveHeight = 52.0;
@@ -14505,12 +14515,14 @@ struct PanelRowView {
     Image icon{nullptr};
     XamlPath outline{nullptr};
     Documents::Run label{nullptr}, note{nullptr};
-    TextBlock second{nullptr}, main{nullptr}, chevron{nullptr};
+    TextBlock caption{nullptr}, second{nullptr}, main{nullptr};
+    TextBlock chevron{nullptr}, gear{nullptr};
 };
 struct PanelRowText {
     std::wstring label{}, note{}, second{}, main{};
     PCWSTR chevron = L"";
     bool strong = true, muted = false, selected = false, enabled = true;
+    bool windows = false;
     const std::wstring* icon = nullptr;
     std::wstring narrator{};
 };
@@ -14615,6 +14627,13 @@ void ShowPanelPart(UIElement element, bool visible) {
 void SetPanelRun(Documents::Run run, const std::wstring& text) {
     if (run.Text() != text)
         run.Text(text);
+}
+// The full text of a name that was cut in the last layout.
+void SetPanelToolTip(TextBlock text, const std::wstring& full) {
+    std::wstring wanted = text.IsTextTrimmed() ? full : L"";
+    if (unbox_value_or<hstring>(ToolTipService::GetToolTip(text), L"") != wanted)
+        ToolTipService::SetToolTip(
+            text, wanted.empty() ? nullptr : box_value(wanted));
 }
 void SetPanelNarrator(UIElement element,
                       std::wstring& current,
@@ -14985,9 +15004,9 @@ std::wstring PanelNetwork(const PanelFormat& t,
     bool mega = std::max(down, up) >= 999.5;  // One unit for both numbers.
     auto number = [&](double value) {
         value = mega ? value / step : value;
-        return t.Number(value, mega && value < 99.95 ? 1 : 0);
+        return t.Number(value, mega && value < 9.95 ? 1 : 0);
     };
-    return L"\u2193 " + number(down) + L" \u2191 " + number(up) + L" " +
+    return L"\u2193" + number(down) + L" \u2191" + number(up) + L" " +
            t(kPanelNetUnits[bits][mega]);
 }
 
@@ -15060,9 +15079,21 @@ void UpdatePanelRail(WidgetPanel& p, const PanelInput& in) {
                         : memory(now.vram, p.vramLevel,
                                  t(kPanelGb, {t.Number(now.vramUsedGb, 1)})));
     ShowPanelPart(PanelPart<Grid>(p, L"NetworkRow"), in.settings->showNetwork);
-    if (in.settings->showNetwork)
-        SetTextIfChanged(PanelPart(p, L"Network"),
-                         PanelNetwork(t, now, in.settings->networkBits));
+    if (!in.settings->showNetwork)
+        return;
+    auto network = PanelPart(p, L"Network"), label = PanelPart(p, L"NetworkLabel");
+    SetTextIfChanged(network, PanelNetwork(t, now, in.settings->networkBits));
+    if (p.networkLabel) {
+        // High rates need the room of the name; the arrows say enough. It stays
+        // away until the panel opens again, so it doesn't come and go.
+        ShowPanelPart(label, true);
+        constexpr Size kAny{1000, 100};
+        label.Measure(kAny);
+        network.Measure(kAny);
+        p.networkLabel = label.DesiredSize().Width +
+                             network.DesiredSize().Width + 6 <= kPanelRailText;
+        ShowPanelPart(label, p.networkLabel);
+    }
 }
 
 std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name);
@@ -15073,6 +15104,7 @@ void FillPanelRow(const WidgetPanel& p, PanelRowView& row, PanelRowText text) {
     SetPanelRun(row.note, text.note.empty() ? L"" : L"\u2002" + text.note);
     SetTextIfChanged(row.second, text.second);
     SetTextIfChanged(row.main, text.main);
+    SetPanelToolTip(row.caption, text.label);
     auto button = row.root.try_as<Button>();
     if (!button)
         return;
@@ -15086,8 +15118,11 @@ void FillPanelRow(const WidgetPanel& p, PanelRowView& row, PanelRowText text) {
     if (row.main.FontWeight().Weight != weight.Weight)
         row.main.FontWeight(weight);
     Brush back = text.selected ? PanelBrush(p, L"Selected") : nullptr;
-    if (button.Background() != back)
+    if (button.Background() != back) {
         button.Background(back);
+        // In high contrast the background alone doesn't show.
+        button.BorderBrush(back ? PanelBrush(p, L"HoverEdge") : nullptr);
+    }
     if (button.IsEnabled() != text.enabled)
         button.IsEnabled(text.enabled);
     ShowPanelPart(row.iconBox, text.icon != nullptr);
@@ -15097,7 +15132,8 @@ void FillPanelRow(const WidgetPanel& p, PanelRowView& row, PanelRowText text) {
             found == p.icons.end() ? nullptr : found->second;
         if (row.icon.Source() != source)
             row.icon.Source(source);
-        ShowPanelPart(row.outline, !source);
+        ShowPanelPart(row.outline, !source && !text.windows);
+        ShowPanelPart(row.gear, !source && text.windows);
     }
     SetPanelNarrator(button, row.narrator, std::move(text.narrator));
 }
@@ -15290,7 +15326,9 @@ struct PanelTop {
 void ShowPanelTop(WidgetPanel& p,
                   const PanelInput& in,
                   const PanelTop& top) {
-    SetTextIfChanged(PanelPart(p, L"Heading"), top.heading);
+    auto heading = PanelPart(p, L"Heading");
+    SetTextIfChanged(heading, top.heading);
+    SetPanelToolTip(heading, top.heading);
     SetTextIfChanged(PanelPart(p, L"Summary"), top.summary);
     auto hardware = PanelPart(p, L"Hardware"), peak = PanelPart(p, L"Peak");
     SetTextIfChanged(peak, top.peak);
@@ -15306,6 +15344,7 @@ void ShowPanelTop(WidgetPanel& p,
                 kPanelGraphWidth)
             SetTextIfChanged(hardware, top.shortHardware);
     }
+    SetPanelToolTip(hardware, top.hardware);
     auto brush = PanelBrush(p, top.alert ? L"Critical" : L"Text2");
     if (peak.Foreground() != brush)
         peak.Foreground(brush);
@@ -15355,7 +15394,11 @@ void ShowPanelTop(WidgetPanel& p,
                   !top.limit || std::abs(limitTop - 56) > 15);
 
     SetTextIfChanged(PanelPart(p, L"TotalLegend"), top.line);
-    SetTextIfChanged(PanelPart(p, L"AppLegend"), top.app);
+    auto app = PanelPart(p, L"AppLegend");
+    SetTextIfChanged(app, top.app);
+    SetPanelToolTip(app, top.app);
+    ShowPanelPart(PanelPart<StackPanel>(p, L"TotalLegendBox"),
+                  !top.line.empty());
     ShowPanelPart(PanelPart<StackPanel>(p, L"AppLegendBox"), !top.app.empty());
     ShowPanelPart(PanelPart<StackPanel>(p, L"TemperatureLegendBox"),
                   std::any_of(normal.begin(), normal.end(),
@@ -15477,6 +15520,7 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
                                    : L"\uE70D",
              .muted = PanelAppLoad(*app, page) <= 0,
              .selected = selected,
+             .windows = app->isWindows,
              .icon = &app->iconSource,
              .narrator = name + L", " + mainName + L" " + main + L", " +
                          secondName + L" " + second +
@@ -15766,6 +15810,9 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
     return top;
 }
 
+bool PanelHasGraph(const WidgetPanel& p) {
+    return p.height >= kPanelLowHeight;
+}
 void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
     const auto& t = p.text;
     bool disk = p.page == PanelPage::Disk;
@@ -15812,7 +15859,8 @@ void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
     ShowPanelPart(PanelPart<Border>(p, L"RestBox"), !disk && ready && rest);
     ShowPanelPart(p.sharedRow->root, memory);
 
-    double space = p.height - 2 - kPanelTopHeight - 8;
+    double space = p.height - 2 - kPanelTopHeight - 8 +
+                   (PanelHasGraph(p) ? 0 : kPanelGraphHeight);
     double pinned = 0;
     auto note = PanelPart(p, L"DiskNote");
     ShowPanelPart(note, disk && in.data);
@@ -15860,6 +15908,7 @@ std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name) {
     row->root = root;
     row->label = part(L"Label").as<Documents::Run>();
     row->note = part(L"Note").as<Documents::Run>();
+    row->caption = part(L"Caption").as<TextBlock>();
     row->second = part(L"Second").as<TextBlock>();
     row->main = part(L"Main").as<TextBlock>();
     row->iconBox = part(L"IconBox").try_as<FrameworkElement>();
@@ -15867,6 +15916,7 @@ std::unique_ptr<PanelRowView> MakePanelRow(WidgetPanel& p, PCWSTR name) {
     row->icon = part(L"Icon").try_as<Image>();
     row->outline = part(L"Outline").try_as<XamlPath>();
     row->chevron = part(L"Chevron").try_as<TextBlock>();
+    row->gear = part(L"Gear").try_as<TextBlock>();
     if (auto button = root.try_as<Button>()) {
         auto token = button.Click([&p, row = row.get()](auto&&, auto&&) {
             PanelGuard(L"opening a row", [&] { ClickPanelRow(p, row->key); });
@@ -16147,7 +16197,8 @@ void BuildPanel(WidgetPanel& p) {
         [flyout = p.flyout, closed] { flyout.Closed(closed); });
 }
 
-// A low screen gets a shorter list and a rail without the small graphs.
+// A low screen gets a shorter list and a rail without the small graphs, a very
+// low one also loses the large graph.
 void SizePanel(const WidgetPanel& p) {
     p.content.Height(p.height - 2);
     bool graphs = p.height >= kPanelHeight - 14;
@@ -16155,6 +16206,8 @@ void SizePanel(const WidgetPanel& p) {
         ShowPanelPart(view.mini, graphs);
         view.button.Height(graphs ? 90 : 64);
     }
+    ShowPanelPart(PanelPart<Canvas>(p, L"Graph"), PanelHasGraph(p));
+    ShowPanelPart(PanelPart<StackPanel>(p, L"Legend"), PanelHasGraph(p));
 }
 
 // Centers the panel on the widget, between the screen edges.

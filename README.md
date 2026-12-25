@@ -250,8 +250,9 @@ What the panel cannot know:
   grows from the right edge after opening.
 - Windows shows the exact disk speed of each app only to an administrator. The
   panel names an app only when the disk is busy and one app clearly leads.
-- A missing reading is shown as `-` or **Sensor not found**, never as zero.
-  Temperatures come from the sources described below.
+- A missing reading is shown as `-`, **none** or **Sensor not found**, never as
+  zero. The temperature of a disk comes from the drive itself, the others from
+  the sources described below.
 
 The panel only shows information. It cannot end a process and shows no file
 paths. It follows the light, dark and high-contrast themes and speaks Ukrainian
