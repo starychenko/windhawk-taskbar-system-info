@@ -451,7 +451,8 @@ The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
 The widget targets horizontal primary and secondary taskbars. x64 and ARM64
 builds pass; ARM64 hardware has not been checked.
 
-Version 1.9.1 restores taskbar discovery on Windows 11 build 26300 (26H2).
+Version 1.9.1 restores taskbar discovery on recent updates of Windows 11 build
+26300 (26H2), reported since 26300.10075.
 Placement and editing pass isolated XAML/Win32 tests. The 1.9.0 layout
 preferences have not been checked in live Explorer. The earlier 1.8.1 correction
 build was checked in Explorer on Windows build 26300.9711 with Windhawk

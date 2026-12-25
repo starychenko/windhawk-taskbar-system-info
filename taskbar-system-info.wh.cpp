@@ -504,7 +504,8 @@ The current source is **1.9.1**, built with Windhawk **1.7.3** for Windows 11.
 The widget targets horizontal primary and secondary taskbars. x64 and ARM64
 builds pass; ARM64 hardware has not been checked.
 
-Version 1.9.1 restores taskbar discovery on Windows 11 build 26300 (26H2).
+Version 1.9.1 restores taskbar discovery on recent updates of Windows 11 build
+26300 (26H2), reported since 26300.10075.
 The layout preferences pass isolated XAML and native preview tests.
 Live Explorer dragging, physical secondary displays and mixed-DPI transfers
 have not been verified for this release.
@@ -4356,7 +4357,6 @@ void UpdateSparkline(XamlPath graph,
     }
 }
 
-// Build 26300 nests taskbar controls deeper than earlier Windows 11 builds.
 // Collection and visibility checks share one limit: a control that is found but
 // cannot be walked back to the root would silently stop being an obstacle.
 constexpr int kTaskbarTreeDepth = 64;
@@ -5449,14 +5449,9 @@ bool IsTaskbarObstacle(FrameworkElement element) {
     auto type = winrt::get_class_name(element);
     std::wstring_view typeView(type);
 
-    // Windows 11 26H2 (build 26300) moved Taskbar.View.dll into the
-    // MicrosoftWindows.Client.Core package (version 2610.27000) and renamed
-    // several controls. Hard-coded names such as Taskbar.StartButton,
-    // Taskbar.TaskViewButton and SystemTray.CopilotIcon no longer exist.
-    // Recognize any renamed Taskbar button by class name so obstacle
-    // recursion still stops at the button hit area instead of walking deeper
-    // into the visual tree, which can exhaust the recursion budget and leave
-    // taskbar geometry incomplete (and the widget collapsed).
+    // The explicit names below cover known Windows 11 builds. Accept other
+    // Taskbar buttons too, so a control added or renamed by a Windows update
+    // still counts as occupied space.
     bool buttonLikeClass =
         typeView.starts_with(L"Taskbar.") &&
         typeView.find(L"Button") != std::wstring_view::npos;
@@ -7588,8 +7583,8 @@ FrameworkElement FindTaskbarFrameIn(FrameworkElement content) {
     auto isTaskbarFrame = [](FrameworkElement child) {
         return winrt::get_class_name(child) == L"Taskbar.TaskbarFrame";
     };
-    // Windows 11 26H2 returns the TaskbarFrame itself as the XamlRoot content,
-    // while older builds wrap it in a container element.
+    // Later updates of build 26300 (seen since 26300.10075) return the
+    // TaskbarFrame itself as the XamlRoot content. Earlier ones wrap it.
     if (isTaskbarFrame(content)) {
         return content;
     }
