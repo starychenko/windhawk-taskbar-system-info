@@ -15052,24 +15052,33 @@ PanelRowView& PanelRowFor(WidgetPanel& p, const std::wstring& key) {
 void ShowPanelList(WidgetPanel& p, const std::vector<UIElement>& wanted) {
     auto children = PanelPart<StackPanel>(p, L"Rows").Children();
     auto& shown = p.shown;
-    for (size_t i = shown.size(); i-- > 0;) {
-        if (std::find(wanted.begin(), wanted.end(), shown[i]) == wanted.end()) {
-            children.RemoveAt(static_cast<uint32_t>(i));
-            shown.erase(shown.begin() + i);
+    try {
+        for (size_t i = shown.size(); i-- > 0;) {
+            if (std::find(wanted.begin(), wanted.end(), shown[i]) ==
+                wanted.end()) {
+                children.RemoveAt(static_cast<uint32_t>(i));
+                shown.erase(shown.begin() + i);
+            }
         }
-    }
-    for (size_t i = 0; i < wanted.size(); ++i) {
-        if (i < shown.size() && shown[i] == wanted[i])
-            continue;
-        auto found = std::find(shown.begin() + i, shown.end(), wanted[i]);
-        if (found == shown.end()) {
-            children.InsertAt(static_cast<uint32_t>(i), wanted[i]);
-            shown.insert(shown.begin() + i, wanted[i]);
-        } else {
-            children.Move(static_cast<uint32_t>(found - shown.begin()),
-                          static_cast<uint32_t>(i));
-            std::rotate(shown.begin() + i, found, found + 1);
+        shown.reserve(wanted.size());  // Nothing fails between the two lists.
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            if (i < shown.size() && shown[i] == wanted[i])
+                continue;
+            auto found = std::find(shown.begin() + i, shown.end(), wanted[i]);
+            if (found == shown.end()) {
+                children.InsertAt(static_cast<uint32_t>(i), wanted[i]);
+                shown.insert(shown.begin() + i, wanted[i]);
+            } else {
+                children.Move(static_cast<uint32_t>(found - shown.begin()),
+                              static_cast<uint32_t>(i));
+                std::rotate(shown.begin() + i, found, found + 1);
+            }
         }
+    } catch (...) {
+        // The next update starts with an empty list.
+        children.Clear();
+        shown.clear();
+        throw;
     }
     // Rows that left the list are free for the next app.
     for (auto& row : p.rows) {
@@ -15801,14 +15810,16 @@ void CloseOpenPanel() {
 void TickPanel(WidgetPanel& p) {
     if (!p.open)
         return;
+    auto now = SampleTime::clock::now();
     if (g_unloading || p.epoch != g_panelEpoch || !p.button.XamlRoot() ||
-        p.host.Visibility() != Visibility::Visible) {
+        p.host.Visibility() != Visibility::Visible ||
+        (!p.flyout.IsOpen() && now - p.openedAt > std::chrono::seconds(1))) {
         HidePanel(p);
         return;
     }
     // Look often and draw once a second, right after a sample arrives.
     UpdatePanelIcons(p);
-    if (SampleTime::clock::now() - p.renderedAt >= std::chrono::seconds(1) ||
+    if (now - p.renderedAt >= std::chrono::seconds(1) ||
         LatestPanelData() != p.renderedData)
         UpdatePanel(p);
 }
@@ -16088,6 +16099,21 @@ Primitives::FlyoutShowOptions PlacePanel(WidgetPanel& p) {
     return options;
 }
 
+// Handlers above the first `kept` ones. False if one of them stays.
+bool RemovePanelHandlers(WidgetPanel& p, size_t kept) {
+    while (p.revokers.size() > kept) {
+        try {
+            p.revokers.back()();
+        } catch (...) {
+            Wh_Log(L"Removing a details panel handler failed: %08X",
+                   static_cast<unsigned>(winrt::to_hresult()));
+            return false;
+        }
+        p.revokers.pop_back();
+    }
+    return true;
+}
+
 void TogglePanel(WidgetPanel& p) {
     if (p.open) {
         HidePanel(p);
@@ -16098,8 +16124,21 @@ void TogglePanel(WidgetPanel& p) {
     if (g_unloading || now - p.closedAt < std::chrono::milliseconds(250))
         return;
     CancelMoveEditor();
-    if (!p.flyout)
-        BuildPanel(p);
+    if (!p.flyout) {
+        try {
+            BuildPanel(p);
+        } catch (...) {
+            // Only the button and its handler stay; the next click starts anew.
+            RemovePanelHandlers(p, 1);
+            WidgetPanel empty;
+            empty.window = p.window;
+            empty.host = p.host;
+            empty.button = p.button;
+            empty.revokers = std::move(p.revokers);
+            p = std::move(empty);
+            throw;
+        }
+    }
     auto options = PlacePanel(p);
     SizePanel(p);
     double scale = p.button.XamlRoot().RasterizationScale();
@@ -16148,16 +16187,8 @@ bool DetachPanel(WidgetPanel*& panel) {
     EndPanel(p);
     // Keep the panel and the remaining handlers if one cannot be removed, so
     // its owner can retry before the module goes away.
-    while (!p.revokers.empty()) {
-        try {
-            p.revokers.back()();
-        } catch (...) {
-            Wh_Log(L"Removing a details panel handler failed: %08X",
-                   static_cast<unsigned>(winrt::to_hresult()));
-            return false;
-        }
-        p.revokers.pop_back();
-    }
+    if (!RemovePanelHandlers(p, 0))
+        return false;
     PanelGuard(L"removing it", [&] {
         if (p.flyout) {
             p.flyout.Hide();
