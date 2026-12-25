@@ -4631,10 +4631,14 @@ WidgetLayout BuildWidgetLayout(const ModSettings& settings,
         mode == WidgetLayoutMode::Full || mode == WidgetLayoutMode::NoGraphs;
     bool single = mode == WidgetLayoutMode::CompactOneRow;
     auto widths = font.widths;
-    // Identical field widths across paired rows keep changing values aligned.
-    for (auto [a, b] :
-         {std::pair{0, 6}, {1, 7}, {2, 8}, {3, 9}, {4, 10}, {5, 11}}) {
-        widths[a] = widths[b] = std::max(widths[a], widths[b]);
+    // Identical field widths across stacked rows keep changing values aligned.
+    // One row stacks nothing, so each label keeps its own measured width there;
+    // otherwise RAM would reserve the width of the longer VRAM label.
+    if (!single) {
+        for (auto [a, b] :
+             {std::pair{0, 6}, {1, 7}, {2, 8}, {3, 9}, {4, 10}, {5, 11}}) {
+            widths[a] = widths[b] = std::max(widths[a], widths[b]);
+        }
     }
     if (legacy) {
         widths = {28, 34, 40, 43, 38, 0, 28, 34, 40, 43, 38, 0};
@@ -4648,6 +4652,9 @@ WidgetLayout BuildWidgetLayout(const ModSettings& settings,
     }
     double compute = widths[0] + widths[1] + widths[2];
     double memory = widths[3] + widths[4] + widths[5];
+    // Used by one row only; stacked groups share the compute/memory columns.
+    double gpu = widths[6] + widths[7] + widths[8];
+    double vram = widths[9] + widths[10] + widths[11];
     // The network group is added after the configured width, so enabling it
     // never squeezes the graphs or memory columns.
     double net = settings.showNetwork ? font.netLabel + font.netValue : 0;
@@ -4671,9 +4678,10 @@ WidgetLayout BuildWidgetLayout(const ModSettings& settings,
                 (layout.showTemperatures ? 0 : temperatureWidth);
             compute += std::max(0.0, preferredWidth - minimum);
         }
-        layout.width = 2 * kWidgetSidePadding +
-                       (single ? 2 * compute + 2 * memory + 3 * kColumnGap
-                               : compute + memory + kColumnGap);
+        layout.width =
+            2 * kWidgetSidePadding +
+            (single ? compute + gpu + memory + vram + 3 * kColumnGap
+                    : compute + memory + kColumnGap);
         if (net > 0) {
             layout.width += (single ? 2 : 1) * (net + kColumnGap);
         }
@@ -4700,7 +4708,8 @@ WidgetLayout BuildWidgetLayout(const ModSettings& settings,
             layout.height = 2 * layout.rowHeight + layout.rowGap;
         }
     }
-    layout.groups = {compute, compute, memory, memory};
+    layout.groups = {compute, single ? gpu : compute, memory,
+                     single ? vram : memory};
     const int starts[] = {0, 6, 3, 9};
     double nextX = kWidgetSidePadding;
     for (int group = 0; group < 4; ++group) {
@@ -4805,16 +4814,35 @@ WidgetElements PrimaryElements() {
             g_netRows};
 }
 
+// XAML draws a named variable-font instance such as the default "Segoe UI
+// Variable Text", but cannot resolve its line metrics and assumes a 0.9 em
+// baseline in a 1.2 em line. A single row then ends up about one pixel above
+// the native taskbar labels next to it. A second family supplies only the
+// missing metrics; glyphs and widths stay the same. Stacked rows have no such
+// neighbor and keep their spacing.
+void ApplyElementFontFamily(const WidgetElements& view,
+                            const ModSettings& settings,
+                            bool single) {
+    Media::FontFamily family(single ? settings.fontFamily + L", Segoe UI"
+                                    : settings.fontFamily);
+    for (auto text : view.texts) {
+        if (text) {
+            text.FontFamily(family);
+        }
+    }
+}
+
 void StyleWidgetElements(const WidgetElements& view,
                          const ModSettings& settings,
                          const std::array<SolidColorBrush, 3>& palette,
                          SolidColorBrush textBrush,
-                         bool highContrast) {
+                         bool highContrast,
+                         bool single = false) {
     auto opacity = ResolveThemeOpacities(highContrast, settings.textOpacity);
+    ApplyElementFontFamily(view, settings, single);
     for (size_t i = 0; i < view.texts.size(); ++i) {
         auto text = view.texts[i];
         bool label = i == 0 || i == 3 || i == 6 || i == 9 || i == 12 || i == 14;
-        text.FontFamily(Media::FontFamily(settings.fontFamily));
         text.FontSize(settings.fontSize);
         text.FontWeight(label ? Text::FontWeights::SemiBold()
                               : Text::FontWeights::Normal());
@@ -4976,6 +5004,8 @@ void ApplyWidgetGeometry(const ModSettings& settings,
     g_widgetLayout = layout;
     g_memoryBarWidth = layout.groups[2];
     ApplyElementGeometry(PrimaryElements(), layout);
+    ApplyElementFontFamily(PrimaryElements(), settings,
+                           layout.mode == WidgetLayoutMode::CompactOneRow);
     auto now = SampleTime::clock::now();
     UpdatePrimarySparklines(settings, now);
 }
@@ -6232,7 +6262,9 @@ void ApplyWidgetSettings() {
     StyleWidgetElements(PrimaryElements(), settings,
                         {g_graphBrush, g_warningBrush, g_criticalBrush},
                         g_textBrush,
-                        settings.adaptiveColors && g_cachedHighContrast);
+                        settings.adaptiveColors && g_cachedHighContrast,
+                        g_widgetLayout && g_widgetLayout->mode ==
+                                              WidgetLayoutMode::CompactOneRow);
 
     ++g_widgetVisualRevision;
     ApplyTaskbarPlacement(settings);
@@ -7692,6 +7724,8 @@ void UpdateSecondaryWidget(SecondaryWidget& copy, bool refreshValues) {
     bool relayout = !copy.layout || !SameWidgetLayout(*copy.layout, layout);
     if (relayout) {
         ApplyElementGeometry(copy.view, layout);
+        ApplyElementFontFamily(copy.view, settings,
+                               layout.mode == WidgetLayoutMode::CompactOneRow);
         copy.layout = layout;
     }
     auto host = copy.view.host;
@@ -7757,7 +7791,8 @@ void UpdateSecondaryWidget(SecondaryWidget& copy, bool refreshValues) {
                     MakeColor(255, 255, 107, 107))};
         }
         StyleWidgetElements(copy.view, settings, copy.palette, copy.textBrush,
-                            highContrast);
+                            highContrast,
+                            layout.mode == WidgetLayoutMode::CompactOneRow);
         copy.styled = true;
     }
     if (refreshValues || relayout || restyle) {

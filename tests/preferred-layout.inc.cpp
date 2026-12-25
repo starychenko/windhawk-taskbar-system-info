@@ -1,4 +1,49 @@
+void OneRowLabelWidths() {
+    // Issue 31: measured Segoe UI Variable Text widths at 12 px. RAM used to
+    // reserve the VRAM label width although one row stacks nothing.
+    WidgetFontMetrics font;
+    font.widths = {26, 30, 34, 30, 30, 48, 27, 30, 34, 38, 30, 48};
+    font.textHeight = 16; font.netLabel = 8; font.netValue = 57;
+    ModSettings settings; settings.fontSize = 12; settings.reserveSpace = false;
+    settings.preferredLayout = WidgetLayoutMode::CompactOneRow;
+    const int starts[] = {0, 6, 3, 9};
+    for (bool network : {false, true}) for (bool temperatures : {false, true}) {
+        settings.showNetwork = network;
+        settings.temperatureSource = temperatures ? TemperatureSource::Auto : TemperatureSource::Disabled;
+        auto placed = ResolveWidgetPlacement(settings, {1200, 32, {}, true}, {6, 6}, font);
+        const auto& layout = placed.layout;
+        Check(layout.mode == WidgetLayoutMode::CompactOneRow && layout.scale == 1, "one-row fixture fits unscaled");
+        double x = kWidgetSidePadding;
+        for (int group = 0; group < 4; ++group) {
+            const auto& label = layout.cells[starts[group]];
+            const auto& value = layout.cells[starts[group] + 1];
+            Check(Near(label.X, x) && Near(label.Width, font.widths[starts[group]]) && Near(value.X, label.X + label.Width),
+                  "every one-row label keeps its own measured width, so all label gaps are equal");
+            Check(Near(layout.groups[group], label.Width + value.Width + layout.cells[starts[group] + 2].Width),
+                  "one-row group columns match their own cells");
+            x += layout.groups[group] + kColumnGap;
+        }
+        if (network) {
+            Check(Near(layout.netCells[0].X, x), "the network group follows the narrower one-row metrics");
+            x += 2 * (layout.net + kColumnGap);
+        }
+        Check(Near(layout.width, x - kColumnGap + kWidgetSidePadding) && Near(placed.placement.width, layout.width),
+              "one-row width is the exact sum of its groups");
+        double gap = layout.width + 2 * kTaskbarClearance;
+        Check(ResolveWidgetPlacement(settings, {gap, 20, {}, true}, {6, 6}, font).layout.scale == 1 &&
+              ResolveWidgetPlacement(settings, {gap - 1, 20, {}, true}, {6, 6}, font).layout.scale < 1,
+              "layout selection budgets the exact one-row width");
+        auto stacked = BuildWidgetLayout(settings, font, WidgetLayoutMode::CompactTwoRows, 48);
+        Check(Near(stacked.cells[0].Width, 27) && Near(stacked.cells[6].Width, 27) &&
+              Near(stacked.cells[3].Width, 38) && Near(stacked.cells[9].Width, 38) &&
+              Near(stacked.cells[1].X, stacked.cells[7].X) && Near(stacked.cells[4].X, stacked.cells[10].X) &&
+              Near(stacked.groups[0], stacked.groups[1]) && Near(stacked.groups[2], stacked.groups[3]),
+              "stacked rows keep their labels and values aligned");
+    }
+}
+
 void PreferredLayouts() {
+    OneRowLabelWidths();
     ModSettings settings;
     WidgetFontMetrics font;
     auto resolve = [&](double width = 1200, double height = 48) {
