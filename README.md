@@ -29,7 +29,7 @@ are supported. You can also set the fonts, colors, opacity and alert thresholds.
 In normal use, clicks pass through to the taskbar. With the optional
 [details panel](#details-panel), a click on the widget shows what loads the PC:
 
-<img src="assets/details-panel.gif" width="640" alt="Recording: a click on the widget opens the details panel, an app opens into its parts, then the memory, disk and GPU pages">
+<img src="assets/details-panel-ready.gif" width="640" alt="Recording: a click on the widget opens the details panel, an app opens into its parts, then the memory, disk and GPU pages">
 
 To move the widget, set **Move widget hotkey** to an unused combination and press
 it, or choose **Move** in the details panel. The widget stays live, gets a hand
@@ -268,10 +268,20 @@ up to it. The usual number also counts turbo speed, so it is often higher. While
 the panel is open, CPU and GPU loads are the mean of the last three readings,
 usually three seconds, in the widget as well.
 
+The apps are read all the time, so the list is complete right after a click and
+the graph shows what loaded the PC during the last minute, before you opened the
+panel. On a PC with a Ryzen 9 5900X and 460 processes this takes about 12 ms of
+processor time per second, 0.05% of the processor. **Update interval** sets how
+often it happens; where one reading takes long, it is every two seconds at most.
+The list stays in memory and is never saved. Drives other than the system drive
+are read only while the panel is open, so they can sleep.
+
+Turn off **Keep the details panel ready** to read the apps only while the panel
+is open. The names and the memory still appear at once, the loads after about a
+second, and the app's part of the graph grows from the right edge.
+
 What the panel cannot know:
 
-- Apps are measured only while the panel is open, so their part of the graph
-  grows from the right edge after opening.
 - Windows shows the exact disk speed of each app only to an administrator. The
   panel names an app only when the disk is busy and one app clearly leads.
 - Only NVMe drives tell their temperature without an administrator. Other disks
@@ -539,6 +549,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Show on all monitors** | Off by default. Adds a read-only copy of the widget to every other monitor's taskbar. Each copy uses its own taskbar theme and responds to layout changes independently of metric sampling, including on other UI threads. Copies use that monitor's saved position or Left offset and never reserve space before Start. |
 | **Move widget hotkey** | Disabled by default. Set an unused combination to enter move mode. **Move** in the details panel works without it. |
 | **Open the details panel by clicking the widget** | Off by default. A click shows which apps load the PC. While it is on, CPU usage is the share of time the processor is busy. |
+| **Keep the details panel ready** | On by default. Reads the running apps all the time, so the panel is complete right after a click and shows the last minute. Off: the apps are read only while the panel is open. Has no effect without the details panel. |
 | **Reserve space before the Start button** | Allows the button group to shift when a safe reservation fits. Off by default. |
 | **Reserved space gap** | Gap after a reservation. Range: 0-100 logical pixels; default: 8; effective minimum: 6. |
 | **Update interval** | Collection interval, 1-10 seconds; default: 1. |
@@ -687,7 +698,8 @@ renders retain maximum test values, including 200°C and 1024 GiB; they are not
 used in the screenshot gallery.
 
 The panel smoke test reads the programs and drives of this computer for about a
-minute and prints totals and refresh times.
+minute and prints totals, refresh times and what the apps cost while no panel is
+open.
 
 The XAML smoke test also opens the details panel with synthetic apps. It checks updates in
 place, sorting, keyboard use, both languages, themes and settings changes, a
@@ -771,7 +783,8 @@ expired publications skip the copy and discovery resumes when polling returns.
 Registry write times are checked before and after reading to reject concurrent
 changes. Numeric parsing and displayed decimals do not depend on Explorer's locale.
 
-See [the 1.11.0 release notes](docs/releases/1.11.0.md),
+See [the 1.12.0 release notes](docs/releases/1.12.0.md),
+[the 1.11.0 release notes](docs/releases/1.11.0.md),
 [the 1.10.0 release notes](docs/releases/1.10.0.md),
 [the 1.9.2 release notes](docs/releases/1.9.2.md),
 [the 1.9.1 release notes](docs/releases/1.9.1.md),

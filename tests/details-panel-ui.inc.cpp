@@ -619,6 +619,38 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
     ++g_panelEpoch;
     PanelCheck(fixture.Until([&] { return !p->open && !fixture.Popups(); }), "another panel left it open");
 
+    // The first reading knows the names and the memory, but no loads yet.
+    panelTest::data = nullptr;
+    p = &fixture.Open();
+    PublishPanelScene({});
+    ChangePanelData([](PanelData& d) {
+        d.appsReady = false;
+        for (auto& app : d.apps) app.cpu = app.gpu = 0;
+    });
+    auto row = [&](PCWSTR key) -> PanelRowView& {
+        for (auto& item : p->rows)
+            if (item->key == key) return *item;
+        throw std::runtime_error("Details panel: a row is missing");
+    };
+    PanelCheck(fixture.Until([&] { return !p->shown.empty(); }) &&
+                   std::is_sorted(p->order.begin(), p->order.end(), [&](auto& a, auto& b) {
+                       return FindPanelApp(*panelTest::data, a)->memoryMb > FindPanelApp(*panelTest::data, b)->memoryMb;
+                   }) && row(L"Studio").main.Text() == L"-" && row(L"Studio").second.Text() == L"5.8 GB" &&
+                   p->restRow->main.Text() == L"-" && fixture.Text(*p, L"Heading") == L"CPU" &&
+                   PanelPart<XamlPath>(*p, L"Loading").Visibility() == Visibility::Collapsed,
+               "the apps wait for their loads");
+    fixture.Page(*p, PanelPage::Memory);
+    PanelCheck(fixture.Text(*p, L"Heading") == L"Most memory: Studio" && row(L"Studio").second.Text() == L"-" &&
+                   row(L"Studio").main.Text() == L"5.8 GB" && p->sharedRow->main.Text() == L"15.1 GB",
+               "the memory page needs no loads");
+    fixture.Page(*p, PanelPage::Gpu);
+    PanelCheck(p->shown.empty(), "the graphics card has no apps before their loads");
+    fixture.Page(*p, PanelPage::Cpu);
+    PublishPanelScene({});
+    PanelCheck(fixture.Until([&] { return row(L"Studio").main.Text() == L"5.3%"; }) && p->orderReady &&
+                   fixture.Text(*p, L"Heading") == L"Busiest app: Studio", "the loads did not appear");
+    fixture.Close(*p);
+
     // Keyboard: arrows move inside a group, Tab between the groups, Enter opens.
     p = &fixture.Open();
     auto focused = [&] { return Xaml::Input::FocusManager::GetFocusedElement(root.XamlRoot()); };

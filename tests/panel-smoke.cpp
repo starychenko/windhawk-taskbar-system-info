@@ -211,6 +211,40 @@ void Lifecycle() {
     Expect(!g_panelSampler && !LatestPanelData(), "an unload leaves nothing");
 }
 
+double ProcessMilliseconds() {
+    FILETIME created, exited, kernel, user;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    return static_cast<double>(FileTimeValue(kernel) + FileTimeValue(user)) / 1e4;
+}
+
+// What it costs to read the apps while no panel is open.
+void Background(ModSettings settings) {
+    settings.updateInterval = 1;
+    double cost[2]{};
+    for (bool keep : {false, true}) {
+        settings.panelBackground = keep;
+        g_settings = std::make_shared<const ModSettings>(settings);
+        WakeMetricsWorker();
+        Sleep(3500);
+        double before = ProcessMilliseconds();
+        Sleep(10000);
+        cost[keep] = (ProcessMilliseconds() - before) / 10;
+    }
+    std::printf("closed panel, processor time per second: %.1f ms without the apps, %.1f ms with them\n",
+                cost[0], cost[1]);
+    auto data = LatestPanelData();
+    Expect(data && data->appsReady && !g_panelOpen, "the apps are read while no panel is open");
+    size_t longest = 0;
+    for (const PanelApp& app : data->apps) longest = std::max(longest, app.cpuHistory.size());
+    Expect(longest >= 10, "their graphs are there before the panel opens");
+    StartPanelSampler();
+    data = LatestPanelData();
+    Expect(data && data->appsReady && SumsMatch(*data), "a panel that opens has its list at once");
+    StopPanelSampler();
+    JoinPanelSampler();
+    Expect(!g_panelSampler && !LatestPanelData(), "an unload leaves nothing of it");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -227,6 +261,7 @@ int main(int argc, char** argv) {
 
     ModSettings settings;
     settings.detailsPanel = true;
+    settings.panelBackground = false;
     settings.updateInterval = 2;
     g_settings = std::make_shared<const ModSettings>(settings);
     Expect(StartMetricsWorker(), "the metrics worker starts");
@@ -242,6 +277,8 @@ int main(int argc, char** argv) {
     Measure(20, argc > 1 && std::string_view(argv[1]) == "--apps");
     g_panelOpen = false;
     Lifecycle();
+    Background(settings);
+    g_unloading = true;  // As in the mod: from here on nothing starts again.
 
     auto history = PanelTotalsHistory();
     int known[6]{};
