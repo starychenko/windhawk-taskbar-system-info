@@ -135,8 +135,13 @@ void PanelGrouping() {
     old.Add(30, 10, 2, L"C:\\Program Files\\Term\\term.exe", L"Term", L"Term Makers", Window);
     old.Add(31, 30, 3, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
     old.Add(32, 31, 4, node, L"Runner", L"Runner", Console);
+    old.Add(23, 21, 4, node, L"Runner", L"Runner", Console);
+    old.Add(24, 21, 4, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    old.Add(25, 24, 5, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    old.Add(26, 25, 6, L"D:\\Tools\\builder.exe", L"Builder", L"Builder Makers", Console);
+    old.Add(27, 20, 3, L"D:\\Other\\updater.exe", L"Updater", L"Updater Makers");
     auto ended = SampleTime::clock::now();
-    for (uint32_t pid : {20u, 31u}) {
+    for (uint32_t pid : {25u, 24u, 20u, 31u}) {
         old.table.byPid.at(pid)->finishedAt = ended;
         old.Finish(pid);
     }
@@ -145,6 +150,13 @@ void PanelGrouping() {
     ForgetOldPanelStarters(old.table, ended + std::chrono::seconds(61));
     old.Want(21, L"Agent", "then it goes by its own name");
     old.Want(22, L"Agent", "together with what it started");
+    old.Want(23, L"Agent", "also from another folder");
+    old.Want(26, L"Agent", "and through programs that ended");
+    old.Want(27, L"Updater", "but not with the rest of what the first one started");
+    auto agentRow = old.Group(26).key;
+    old.Finish(21);
+    Check(old.Group(26).key == agentRow && old.Group(22).key == agentRow && old.Group(23).key == agentRow,
+          "they stay one row when it ends");
     old.Want(32, L"Term", "a program between them that ended does not matter while the app runs");
 
     // Windows, services and Linux.

@@ -6036,7 +6036,10 @@ void DropFinishedPanelProcesses(PanelTable& table) {
         if (!process->finished) {
             return false;
         }
-        process->starter = nullptr;
+        // What it left behind can still find the next one that runs.
+        while (process->starter && process->starter->finished) {
+            process->starter = process->starter->starter;
+        }
         process->handle.close();
         auto it = table.byPid.find(process->pid);
         if (it != table.byPid.end() && it->second == process) {
@@ -6047,15 +6050,22 @@ void DropFinishedPanelProcesses(PanelTable& table) {
 }
 
 // A row outlives the program that it is named after only for a while. An
-// installer that ended long ago must not stand for what it left behind.
+// installer that ended long ago must not stand for what it left behind. A program
+// that it started and that still runs keeps its own helpers.
 void ForgetOldPanelStarters(PanelTable& table, SampleTime now) {
     for (const auto& process : table.processes) {
-        if (const PanelProcess* root = process->starter.get()) {
-            root = root->root ? root->root.get() : root;
-            if (root->finished && now - root->finishedAt > kPanelHistory) {
-                process->starter = nullptr;
-            }
+        auto starter = process->starter;
+        if (!starter) {
+            continue;
         }
+        auto root = starter->root ? starter->root : starter;
+        if (!root->finished || now - root->finishedAt <= kPanelHistory) {
+            continue;
+        }
+        while (starter && starter->finished) {
+            starter = starter == root ? nullptr : starter->starter;
+        }
+        process->starter = std::move(starter);
     }
 }
 
