@@ -675,6 +675,26 @@ void PanelBackground() {
     Check(!g_panelKept && !g_panelRun && !g_panelSampler && !g_panelSamplerWakeEvent, "a late sample starts nothing after an unload");
     g_unloading = false;
     CloseMetricSources();
+
+    // A changed setting does not wait for the next sample, ten seconds away.
+    auto apply = [&](bool keep) {
+        auto next = std::make_shared<ModSettings>(settings);
+        next->updateInterval = 10;
+        next->panelBackground = keep;
+        std::lock_guard lock(g_settingsMutex);
+        g_settings = next;
+    };
+    apply(true);
+    Check(StartMetricsWorker() && PanelUntil([] { return g_panelKept && g_panelRun; }), "the metrics thread starts the reader");
+    for (bool keep : {false, true}) {
+        apply(keep);
+        auto changed = SampleTime::clock::now();
+        WakeMetricsWorker();
+        Check(PanelUntil([&] { return g_panelKept == keep && (g_panelRun != 0) == keep; }) &&
+                  SampleTime::clock::now() - changed < std::chrono::seconds(3), "a changed setting works at once");
+    }
+    StopMetricsWorker();
+    JoinPanelSampler();
     fake::instance = instance;
     g_settings = before;
 }

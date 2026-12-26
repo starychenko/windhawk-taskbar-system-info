@@ -1425,6 +1425,7 @@ std::atomic<bool> g_panelOpen{false};
 std::atomic<bool> g_panelKept{false};
 // Seconds between two readings while it is open: 2 where they take long.
 std::atomic<int> g_panelPeriod{1};
+void KeepPanelSampler(bool keep);
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings);
 void PreparePanelSources();
 void ClosePanelSources();
@@ -5672,6 +5673,8 @@ void MetricsWorkerProc() {
             }
             appliedSettings = settings;
             guarded([&] {
+                KeepPanelSampler(settings->detailsPanel &&
+                                 settings->panelBackground);
                 ReadCpuUsage();
                 InvalidateGpuAdapterCache();
                 g_gpuTemperatureRetry = {};
@@ -6927,8 +6930,6 @@ void AveragePanelTotal(double& load, std::optional<double> PanelTotals::*total) 
     }
 }
 
-void KeepPanelSampler(bool keep);
-
 // Metrics thread only, right after a sample was collected.
 void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
     bool open = g_panelOpen;
@@ -7900,8 +7901,9 @@ void StopPanelSampler() {
     }
 }
 
-// Metrics thread only, with every sample: whether the apps are read while no
-// panel is open. It must not wake that thread, which can be on its way out.
+// Metrics thread only, with new settings and every sample: whether the apps are
+// read while no panel is open. It must not wake that thread, which can be on its
+// way out.
 void KeepPanelSampler(bool keep) {
     if (!keep && !g_panelKept) {
         return;
