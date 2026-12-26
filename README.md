@@ -273,8 +273,10 @@ the graph shows what loaded the PC during the last minute, before you opened the
 panel. On a PC with a Ryzen 9 5900X and 460 processes this takes about 12 ms of
 processor time per second, 0.05% of the processor. **Update interval** sets how
 often it happens; where one reading takes long, it is every two seconds at most.
-The list stays in memory and is never saved. Drives other than the system drive
-are read only while the panel is open, so they can sleep.
+The list stays in memory and is never saved. Temperature, activity and free
+space of drives other than the system drive are read only while the panel is
+open, so they can sleep. The name of an app is read from its file once, when the
+app is first seen.
 
 Turn off **Keep the details panel ready** to read the apps only while the panel
 is open. The names and the memory still appear at once, the loads after about a

@@ -330,8 +330,10 @@ the graph shows what loaded the PC during the last minute, before you opened the
 panel. On a PC with a Ryzen 9 5900X and 460 processes this takes about 12 ms of
 processor time per second, 0.05% of the processor. **Update interval** sets how
 often it happens; where one reading takes long, it is every two seconds at most.
-The list stays in memory and is never saved. Drives other than the system drive
-are read only while the panel is open, so they can sleep.
+The list stays in memory and is never saved. Temperature, activity and free
+space of drives other than the system drive are read only while the panel is
+open, so they can sleep. The name of an app is read from its file once, when the
+app is first seen.
 
 Turn off **Keep the details panel ready** to read the apps only while the panel
 is open. The names and the memory still appear at once, the loads after about a
@@ -1426,6 +1428,7 @@ std::atomic<bool> g_panelKept{false};
 // Seconds between two readings while it is open: 2 where they take long.
 std::atomic<int> g_panelPeriod{1};
 void KeepPanelSampler(bool keep);
+void WakePanelSampler();
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings);
 void PreparePanelSources();
 void ClosePanelSources();
@@ -5675,6 +5678,7 @@ void MetricsWorkerProc() {
             guarded([&] {
                 KeepPanelSampler(settings->detailsPanel &&
                                  settings->panelBackground);
+                WakePanelSampler();
                 ReadCpuUsage();
                 InvalidateGpuAdapterCache();
                 g_gpuTemperatureRetry = {};
@@ -7912,6 +7916,14 @@ void KeepPanelSampler(bool keep) {
     g_panelKept = keep && BeginPanelRun();
     if (!g_panelKept && !g_panelOpen) {
         EndPanelRun();
+    }
+}
+
+// The reader works out its next turn again, for example for a new interval.
+void WakePanelSampler() {
+    std::lock_guard lock(g_panelSamplerMutex);
+    if (g_panelSamplerWakeEvent) {
+        SetEvent(g_panelSamplerWakeEvent);
     }
 }
 

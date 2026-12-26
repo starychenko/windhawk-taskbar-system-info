@@ -677,9 +677,9 @@ void PanelBackground() {
     CloseMetricSources();
 
     // A changed setting does not wait for the next sample, ten seconds away.
-    auto apply = [&](bool keep) {
+    auto apply = [&](bool keep, int seconds = 10) {
         auto next = std::make_shared<ModSettings>(settings);
-        next->updateInterval = 10;
+        next->updateInterval = seconds;
         next->panelBackground = keep;
         std::lock_guard lock(g_settingsMutex);
         g_settings = next;
@@ -693,6 +693,14 @@ void PanelBackground() {
         Check(PanelUntil([&] { return g_panelKept == keep && (g_panelRun != 0) == keep; }) &&
                   SampleTime::clock::now() - changed < std::chrono::seconds(3), "a changed setting works at once");
     }
+    Check(PanelUntil([] { return LatestPanelData() != nullptr; }), "the apps are read again");
+    Sleep(500);  // The reader waits for its next turn.
+    auto slow = LatestPanelData()->at;
+    apply(true, 1);
+    auto changed = SampleTime::clock::now();
+    WakeMetricsWorker();
+    Check(PanelUntil([&] { return LatestPanelData()->at > slow; }) &&
+              SampleTime::clock::now() - changed < std::chrono::seconds(4), "so does a shorter interval");
     StopMetricsWorker();
     JoinPanelSampler();
     fake::instance = instance;
