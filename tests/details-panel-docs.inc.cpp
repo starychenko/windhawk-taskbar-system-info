@@ -278,9 +278,9 @@ public:
 };
 
 // A build started in the terminal half a minute ago. second grows by one with
-// every sample, so the graphs move exactly as they do on a real taskbar. Apps are
-// measured only after the panel was opened, and the first loads need a second.
-void PublishDocumentationPanel(int second, bool hot = false, int opened = -1000) {
+// every sample, so the graphs move exactly as they do on a real taskbar. The apps
+// are read all the time, as by default.
+void PublishDocumentationPanel(int second, bool hot = false) {
     auto now = SampleTime::clock::now();
     auto noise = [](int at, double size) { return size * (.6 * std::sin(at * 1.7) + .4 * std::sin(at * .61 + 1)); };
     auto terminal = [&](int at) {
@@ -298,7 +298,7 @@ void PublishDocumentationPanel(int second, bool hot = false, int opened = -1000)
 
     auto data = std::make_shared<PanelData>();
     data->at = now;
-    data->appsReady = second > opened;
+    data->appsReady = true;
     data->cpuName = L"AMD Ryzen 9 5900X";
     data->cpuGhz = 4.5;
     data->gpuName = L"AMD Radeon RX 7900 XTX";
@@ -331,7 +331,7 @@ void PublishDocumentationPanel(int second, bool hot = false, int opened = -1000)
                        {L"PowerShell", 2, build.cpu * .015, 152}, {L"Terminal", 1, build.cpu * .01, 88}};
         app(L"Microsoft Edge", 24, 1, edge(second), 3290, gpu(second) - 2.1, 812,
             file(L"%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"));
-        for (int i = std::min(60, second - opened - 1); i >= 0; --i) {
+        for (int i = 60; i >= 0; --i) {
             auto at = now - std::chrono::seconds(i);
             build.cpuHistory.emplace_back(at, static_cast<float>(terminal(second - i)));
             data->apps[1].cpuHistory.emplace_back(at, static_cast<float>(edge(second - i)));
@@ -404,7 +404,7 @@ struct PanelRecording {
     Picture panel, widget;
     ContentPresenter presenter{nullptr};
     Control hovered{nullptr};
-    int clock = 0, second = 0, opened = -1000;
+    int clock = 0, second = 0;
     double x = 520, y = 330, ring = 0, rise = 0;
 
     static int Pixels(double value) { return static_cast<int>(std::lround(value * kScale)); }
@@ -446,7 +446,7 @@ struct PanelRecording {
         // A new sample arrives every second.
         clock += milliseconds;
         if (clock / 1000 > second) {
-            PublishDocumentationPanel(second = clock / 1000, false, opened);
+            PublishDocumentationPanel(second = clock / 1000);
             if (p.open) { UpdatePanel(p); LoadPanelIcons(fixture, p); }
             Refresh();
         }
@@ -556,7 +556,7 @@ void DocumentPanel(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island, H
     r.Hold(700);
     r.Point(p.button, .32);
     r.Click([&] {
-        PublishDocumentationPanel(r.second, false, r.opened = r.second);
+        PublishDocumentationPanel(r.second);
         open(r.kScale);
         r.Refresh();
     });
@@ -580,7 +580,7 @@ void DocumentPanel(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island, H
     fixture.Close(p);
     r.Refresh();
     r.Hold(900);
-    r.gif.Save(folder + L"\\details-panel.gif");
+    r.gif.Save(folder + L"\\details-panel-ready.gif");
 
     PanelCheck(RemoveWidget(), "the widget was not removed");
     StopMetricsWorker();

@@ -126,6 +126,39 @@ void PanelGrouping() {
     pc.Add(41, 10, 200, node, L"Runner", L"Runner", Console);
     pc.Want(45, L"Helper", "an id taken by a new program changes nothing");
 
+    // A row does not carry the name of a program that is long gone.
+    PanelFixture old;
+    AddPanelWindows(old);
+    old.Add(20, 10, 2, L"C:\\Users\\u\\Downloads\\setup.exe", L"Agent Setup", L"Setup Tools", Window);
+    old.Add(21, 20, 3, L"C:\\Program Files\\Agent\\agent.exe", L"Agent", L"Agent Works");
+    old.Add(22, 21, 4, L"C:\\Program Files\\Agent\\worker.exe", L"Agent Worker", L"Agent Works", Console);
+    old.Add(30, 10, 2, L"C:\\Program Files\\Term\\term.exe", L"Term", L"Term Makers", Window);
+    old.Add(31, 30, 3, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    old.Add(32, 31, 4, node, L"Runner", L"Runner", Console);
+    old.Add(23, 21, 4, node, L"Runner", L"Runner", Console);
+    old.Add(24, 21, 4, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    old.Add(25, 24, 5, L"C:\\Windows\\System32\\cmd.exe", L"Windows Command Processor", kMicrosoft, Console);
+    old.Add(26, 25, 6, L"D:\\Tools\\builder.exe", L"Builder", L"Builder Makers", Console);
+    old.Add(27, 20, 3, L"D:\\Other\\updater.exe", L"Updater", L"Updater Makers");
+    auto ended = SampleTime::clock::now();
+    for (uint32_t pid : {25u, 24u, 20u, 31u}) {
+        old.table.byPid.at(pid)->finishedAt = ended;
+        old.Finish(pid);
+    }
+    ForgetOldPanelStarters(old.table, ended + std::chrono::seconds(60));
+    old.Want(21, L"Agent Setup", "for a minute it stays with the program that started it");
+    ForgetOldPanelStarters(old.table, ended + std::chrono::seconds(61));
+    old.Want(21, L"Agent", "then it goes by its own name");
+    old.Want(22, L"Agent", "together with what it started");
+    old.Want(23, L"Agent", "also from another folder");
+    old.Want(26, L"Agent", "and through programs that ended");
+    old.Want(27, L"Updater", "but not with the rest of what the first one started");
+    auto agentRow = old.Group(26).key;
+    old.Finish(21);
+    Check(old.Group(26).key == agentRow && old.Group(22).key == agentRow && old.Group(23).key == agentRow,
+          "they stay one row when it ends");
+    old.Want(32, L"Term", "a program between them that ended does not matter while the app runs");
+
     // Windows, services and Linux.
     pc.Add(80, 11, 2, L"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\1\\MsMpEng.exe", L"Antimalware Service", kMicrosoft);
     pc.Add(81, 9, 2, L"C:\\Windows\\System32\\dwm.exe", L"Desktop Window Manager", kMicrosoft);
@@ -405,6 +438,7 @@ void PanelDiskLeader() {
 ModSettings PanelSettings() {
     ModSettings settings;
     settings.detailsPanel = true;
+    settings.panelBackground = false;
     return settings;
 }
 
@@ -554,6 +588,123 @@ template <class Condition>
 bool PanelUntil(Condition condition) {
     for (int i = 0; i < 1000 && !condition(); i++) Sleep(10);
     return condition();
+}
+
+// The apps are read while no panel is open.
+void PanelBackground() {
+    ResetPdh();
+    auto before = g_settings;
+    auto instance = std::exchange(fake::instance, L"pid_321_luid_0x00000000_0x00000042_phys_0_eng_3_engtype_3D");
+    Check(ModSettings{}.panelBackground, "it is on by default");
+    ModSettings settings = PanelSettings();
+    settings.panelBackground = true;
+    g_settings = std::make_shared<const ModSettings>(settings);
+    MetricsSnapshot snapshot;
+    snapshot.cpuAvailable = true;
+    snapshot.capturedAt = SampleTime::clock::now();
+    auto sample = [&](double cpu) {
+        snapshot.cpu = cpu;
+        ReadPdhMetrics(snapshot, settings);
+        snapshot.cpu = cpu;
+        RecordPanelSample(snapshot, settings);
+        WaitForPanelDrives();
+        snapshot.capturedAt += std::chrono::seconds(1);
+        return snapshot.cpu;
+    };
+    auto ready = [] { auto data = LatestPanelData(); return data && data->appsReady; };
+
+    ModSettings off = settings;
+    off.detailsPanel = false;
+    RecordPanelSample(snapshot, off);
+    Check(!g_panelKept && !g_panelRun, "without the details panel nothing is read");
+    g_unloading = true;
+    RecordPanelSample(snapshot, settings);
+    Check(!g_panelKept && !g_panelRun && !g_panelSampler, "nothing starts during an unload");
+    g_unloading = false;
+
+    sample(40);
+    uint32_t run = g_panelRun;
+    Check(g_panelKept && run && !g_panelOpen, "the first sample starts the reader");
+    Check(PanelUntil(ready), "the apps are known before a panel opens");
+    Check(Near(sample(10), 10) && Near(sample(70), 70), "the widget of a closed panel shows every sample as it is");
+    Check(g_panelRun == run && g_panelSources.gpu.engines.size() == 1 && g_panelSources.gpuName == L"Test GPU",
+          "graphics card use of each process is there too");
+    Check(g_panelSources.disks.empty() && !g_panelDrives.everything, "other drives are left alone and can sleep");
+
+    settings.updateInterval = 5;
+    g_panelPeriod = 1;
+    Check(PanelInterval(settings) == std::chrono::seconds(5), "as often as the widget changes");
+    g_panelPeriod = 2;
+    settings.updateInterval = 1;
+    Check(PanelInterval(settings) == std::chrono::seconds(2), "but less often where it takes long");
+    g_panelPeriod = 1;
+
+    auto known = LatestPanelData();
+    Check(StartPanelSampler() && g_panelOpen && g_panelRun == run && LatestPanelData() && LatestPanelData()->appsReady,
+          "an opened panel has its list at once");
+    settings.updateInterval = 5;
+    Check(PanelInterval(settings) == std::chrono::seconds(1), "and is refreshed every second");
+    settings.updateInterval = 1;
+    Check(Near(sample(10), 30), "the totals are means over the same readings as the apps");
+    StopPanelSampler();
+    Check(!g_panelOpen && g_panelRun == run && LatestPanelData(), "closing it changes nothing for the reader");
+    Check(PanelUntil([&] { return LatestPanelData()->at > known->at; }), "which goes on");
+
+    // Turning the setting off under an open panel leaves that panel its data.
+    StartPanelSampler();
+    settings.panelBackground = false;
+    sample(20);
+    Check(!g_panelKept && g_panelRun == run && LatestPanelData(), "an open panel keeps its reader");
+    StopPanelSampler();
+    Check(!g_panelRun && !LatestPanelData(), "it ends with the panel");
+    settings.panelBackground = true;
+    sample(20);
+    Check(g_panelKept && g_panelRun && g_panelRun != run, "it starts again");
+    settings.detailsPanel = false;
+    RecordPanelSample(snapshot, settings);
+    Check(!g_panelKept && !g_panelRun && !LatestPanelData() && PanelTotalsHistory().empty(),
+          "without the details panel nothing is left");
+    settings.detailsPanel = true;
+    sample(20);
+    CloseMetricSources();
+    Check(!g_panelKept && !g_panelRun, "it ends with the metrics");
+    sample(20);
+    g_unloading = true;
+    JoinPanelSampler();
+    sample(20);
+    Check(!g_panelKept && !g_panelRun && !g_panelSampler && !g_panelSamplerWakeEvent, "a late sample starts nothing after an unload");
+    g_unloading = false;
+    CloseMetricSources();
+
+    // A changed setting does not wait for the next sample, ten seconds away.
+    auto apply = [&](bool keep, int seconds = 10) {
+        auto next = std::make_shared<ModSettings>(settings);
+        next->updateInterval = seconds;
+        next->panelBackground = keep;
+        std::lock_guard lock(g_settingsMutex);
+        g_settings = next;
+    };
+    apply(true);
+    Check(StartMetricsWorker() && PanelUntil([] { return g_panelKept && g_panelRun; }), "the metrics thread starts the reader");
+    for (bool keep : {false, true}) {
+        apply(keep);
+        auto changed = SampleTime::clock::now();
+        WakeMetricsWorker();
+        Check(PanelUntil([&] { return g_panelKept == keep && (g_panelRun != 0) == keep; }) &&
+                  SampleTime::clock::now() - changed < std::chrono::seconds(3), "a changed setting works at once");
+    }
+    Check(PanelUntil([] { return LatestPanelData() != nullptr; }), "the apps are read again");
+    Sleep(500);  // The reader waits for its next turn.
+    auto slow = LatestPanelData()->at;
+    apply(true, 1);
+    auto changed = SampleTime::clock::now();
+    WakeMetricsWorker();
+    Check(PanelUntil([&] { return LatestPanelData()->at > slow; }) &&
+              SampleTime::clock::now() - changed < std::chrono::seconds(4), "so does a shorter interval");
+    StopMetricsWorker();
+    JoinPanelSampler();
+    fake::instance = instance;
+    g_settings = before;
 }
 
 void PanelSamplerLifecycle() {

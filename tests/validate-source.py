@@ -154,7 +154,7 @@ def main() -> int:
 
     expected = {
         "id": "taskbar-system-info",
-        "version": "1.11.0",
+        "version": "1.12.0",
         "author": "Yevhenii Starychenko",
         "github": "https://github.com/starychenko",
         "license": "GPL-3.0",
@@ -183,7 +183,7 @@ def main() -> int:
             assert f"'{library}'" in script, f"{script_path.name} misses {library}"
 
     settings = parse_settings(extract_block(source, "WindhawkModSettings"))
-    assert len(settings) == 38, f"Expected 38 settings, got {len(settings)}"
+    assert len(settings) == 39, f"Expected 39 settings, got {len(settings)}"
     layout = next(item for item in settings if "preferredLayout" in item)
     assert layout["preferredLayout"] == "full"
     for key in ("$options", "$options:uk-UA"):
@@ -224,6 +224,8 @@ def main() -> int:
 
     details_panel = next(item for item in settings if "detailsPanel" in item)
     assert details_panel["detailsPanel"] is False
+    panel_background = next(item for item in settings if "panelBackground" in item)
+    assert panel_background["panelBackground"] is True
 
     network_unit = next(item for item in settings if "networkUnit" in item)
     assert network_unit["networkUnit"] == "bytes"

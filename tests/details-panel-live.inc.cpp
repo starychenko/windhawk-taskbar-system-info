@@ -82,7 +82,7 @@ void LivePanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource island,
     std::vector<double> updates, layouts;
     auto check = [&](SampleTime sample) {
         const auto& data = *p.renderedData;
-        auto in = ReadPanelInput();
+        auto in = ReadPanelInput(p);
         // Between two updates the widget is a second ahead of the apps.
         if (in.data != p.renderedData || in.now.capturedAt != sample || sample > data.at) return;
         std::vector<PanelRowView*> rows;

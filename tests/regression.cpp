@@ -1830,7 +1830,8 @@ int main() {
         PanelGpuProcesses();
         PanelStuckDrive();
         PanelSamplerLifecycle();
-        std::cout << "PASS: details panel: totals, processor number, GPU per process, silent drive, start and stop\n";
+        PanelBackground();
+        std::cout << "PASS: details panel: totals, processor number, GPU per process, silent drive, start and stop, reading without a panel\n";
         MoveWindowLifecycle();
         std::cout << "PASS: native move preview, capture, cancel/reset, unload, hotkey conflict, persistence and teardown\n";
         WindowNotifications();

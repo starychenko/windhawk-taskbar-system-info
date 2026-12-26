@@ -4,7 +4,7 @@
 // @name:uk-UA      Системний монітор панелі завдань
 // @description     CPU, GPU, RAM and VRAM on the Windows 11 taskbar, with temperatures, history graphs, adaptive layouts and live dragging.
 // @description:uk-UA CPU, GPU, RAM і VRAM на панелі завдань Windows 11: температури, графіки історії, адаптивні макети та перетягування живого віджета.
-// @version         1.11.0
+// @version         1.12.0
 // @author          Yevhenii Starychenko
 // @github          https://github.com/starychenko
 // @homepage        https://github.com/starychenko/windhawk-taskbar-system-info
@@ -86,7 +86,7 @@ are supported. You can also set the fonts, colors, opacity and alert thresholds.
 In normal use, clicks pass through to the taskbar. With the optional
 [details panel](#details-panel), a click on the widget shows what loads the PC:
 
-![Recording: a click on the widget opens the details panel, an app opens into its parts, then the memory, disk and GPU pages](https://raw.githubusercontent.com/starychenko/windhawk-taskbar-system-info/main/assets/details-panel.gif)
+![Recording: a click on the widget opens the details panel, an app opens into its parts, then the memory, disk and GPU pages](https://raw.githubusercontent.com/starychenko/windhawk-taskbar-system-info/main/assets/details-panel-ready.gif)
 
 To move the widget, set **Move widget hotkey** to an unused combination and press
 it, or choose **Move** in the details panel. The widget stays live, gets a hand
@@ -325,10 +325,22 @@ up to it. The usual number also counts turbo speed, so it is often higher. While
 the panel is open, CPU and GPU loads are the mean of the last three readings,
 usually three seconds, in the widget as well.
 
+The apps are read all the time, so the list is complete right after a click and
+the graph shows what loaded the PC during the last minute, before you opened the
+panel. On a PC with a Ryzen 9 5900X and 460 processes this takes about 12 ms of
+processor time per second, 0.05% of the processor. **Update interval** sets how
+often it happens; where one reading takes long, it is every two seconds at most.
+The list stays in memory and is never saved. Temperature, activity and free
+space of drives other than the system drive are read only while the panel is
+open, so they can sleep. The name of an app is read from its file once, when the
+app is first seen.
+
+Turn off **Keep the details panel ready** to read the apps only while the panel
+is open. The names and the memory still appear at once, the loads after about a
+second, and the app's part of the graph grows from the right edge.
+
 What the panel cannot know:
 
-- Apps are measured only while the panel is open, so their part of the graph
-  grows from the right edge after opening.
 - Windows shows the exact disk speed of each app only to an administrator. The
   panel names an app only when the disk is busy and one app clearly leads.
 - Only NVMe drives tell their temperature without an administrator. Other disks
@@ -596,6 +608,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Show on all monitors** | Off by default. Adds a read-only copy of the widget to every other monitor's taskbar. Each copy uses its own taskbar theme and responds to layout changes independently of metric sampling, including on other UI threads. Copies use that monitor's saved position or Left offset and never reserve space before Start. |
 | **Move widget hotkey** | Disabled by default. Set an unused combination to enter move mode. **Move** in the details panel works without it. |
 | **Open the details panel by clicking the widget** | Off by default. A click shows which apps load the PC. While it is on, CPU usage is the share of time the processor is busy. |
+| **Keep the details panel ready** | On by default. Reads the running apps all the time, so the panel is complete right after a click and shows the last minute. Off: the apps are read only while the panel is open. Has no effect without the details panel. |
 | **Reserve space before the Start button** | Allows the button group to shift when a safe reservation fits. Off by default. |
 | **Reserved space gap** | Gap after a reservation. Range: 0-100 logical pixels; default: 8; effective minimum: 6. |
 | **Update interval** | Collection interval, 1-10 seconds; default: 1. |
@@ -765,6 +778,12 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
   $name:uk-UA: Відкривати панель подробиць клацанням по віджету
   $description: "A click on the widget shows which apps load this PC. While this is on, the CPU percentage is the share of time the processor is busy, in the widget and in the panel, because only then do the apps add up to it. The usual number also counts turbo speed, so it is often higher. When this is off, the widget does not react to clicks."
   $description:uk-UA: "Клацання по віджету показує, які програми навантажують цей ПК. Поки це увімкнено, відсоток CPU у віджеті й на панелі означає частку часу, коли процесор зайнятий, бо лише тоді програми в сумі дають це число. Звичайне число враховує ще й турбочастоту, тому часто більше. Коли вимкнено, віджет не реагує на клацання."
+
+- panelBackground: true
+  $name: Keep the details panel ready
+  $name:uk-UA: Тримати панель подробиць готовою
+  $description: "Reads the running apps all the time, not only while the details panel is open. The panel then shows all apps right after a click, and its graph shows what loaded this PC during the last minute. It takes a few milliseconds of processor time per reading. When this is off, the first loads appear about a second after a click. Has no effect while the details panel is off."
+  $description:uk-UA: "Читає запущені програми постійно, а не лише поки панель подробиць відкрита. Тоді панель показує всі програми одразу після клацання, а її графік - що навантажувало цей ПК протягом останньої хвилини. Одне читання займає кілька мілісекунд процесорного часу. Коли вимкнено, перші навантаження зʼявляються приблизно за секунду після клацання. Не діє, коли панель подробиць вимкнена."
 
 - reserveSpace: false
   $name: Reserve space before the Start button
@@ -1175,6 +1194,7 @@ struct ModSettings {
     bool allMonitors = false;
     bool networkBits = false;
     bool detailsPanel = false;
+    bool panelBackground = true;
     WidgetLayoutMode preferredLayout = WidgetLayoutMode::Full;
     bool showCpuGraph = true, showGpuGraph = true;
     int reserveGap = 8;
@@ -1403,8 +1423,12 @@ HANDLE g_metricsWorkerWakeEvent = nullptr;
 
 // The details panel's data, described where it is collected.
 std::atomic<bool> g_panelOpen{false};
+// The apps are read while no panel is open, too.
+std::atomic<bool> g_panelKept{false};
 // Seconds between two readings while it is open: 2 where they take long.
 std::atomic<int> g_panelPeriod{1};
+void KeepPanelSampler(bool keep);
+void WakePanelSampler();
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings);
 void PreparePanelSources();
 void ClosePanelSources();
@@ -1514,6 +1538,7 @@ void LoadSettings() {
     settings.allMonitors = Wh_GetIntSetting(L"allMonitors") != 0;
     settings.networkBits = GetStringSetting(L"networkUnit") == L"bits";
     settings.detailsPanel = Wh_GetIntSetting(L"detailsPanel") != 0;
+    settings.panelBackground = Wh_GetIntSetting(L"panelBackground") != 0;
     settings.updateInterval =
         std::clamp(Wh_GetIntSetting(L"updateInterval"), 1, 10);
     settings.historySeconds =
@@ -5600,7 +5625,6 @@ void MetricsWorkerProc() {
     auto guarded = [&failureLogged](auto step) {
         try {
             step();
-            failureLogged = false;
         } catch (...) {
             if (!failureLogged) {
                 Wh_Log(L"Metrics sample skipped on an error, for example for "
@@ -5652,6 +5676,9 @@ void MetricsWorkerProc() {
             }
             appliedSettings = settings;
             guarded([&] {
+                KeepPanelSampler(settings->detailsPanel &&
+                                 settings->panelBackground);
+                WakePanelSampler();
                 ReadCpuUsage();
                 InvalidateGpuAdapterCache();
                 g_gpuTemperatureRetry = {};
@@ -5685,6 +5712,7 @@ void MetricsWorkerProc() {
             }
             RecordPanelSample(snapshot, *settings);
             PublishMetrics(std::move(snapshot));
+            failureLogged = false;
         });
         nextSample = AdvanceSampleDeadline(
             nextSample, std::chrono::steady_clock::now(),
@@ -5757,9 +5785,9 @@ void StopMetricsWorker() {
 // ===========================================================================
 // Details panel: the data. The panel reads PanelTotalsHistory() and
 // LatestPanelData() and nothing else from here. The metrics worker keeps the
-// totals, the drives and the GPU use of each process. A second thread, which
-// exists only while a panel is open, reads the process list and groups it into
-// apps.
+// totals, the drives and the GPU use of each process. A second thread reads the
+// process list and groups it into apps. It exists while a panel is open and, if
+// the settings say so, all the time.
 // ===========================================================================
 
 struct PanelTotals {  // One metrics sample. An empty value is unknown.
@@ -5774,7 +5802,7 @@ struct PanelAppPart {
 };
 
 struct PanelApp {
-    std::wstring key;   // Stable while the panel is open.
+    std::wstring key;   // Stable while the apps are being read.
     std::wstring name;  // Rows of Windows itself have fixed keys: "win:...".
     std::wstring iconSource;  // Path of a program or empty; never shown.
     uint32_t processes = 0, programs = 0;
@@ -5783,7 +5811,7 @@ struct PanelApp {
     std::optional<double> vramMb;
     bool isWindows = false;
     std::vector<PanelAppPart> parts;  // By CPU; they add up to the app.
-    // Not averaged, since opening, up to 60 s. Not a number: it didn't run.
+    // Not averaged, up to 60 s. Not a number: it didn't run.
     std::vector<std::pair<SampleTime, float>> cpuHistory;
 };
 
@@ -5815,6 +5843,7 @@ struct PanelData {  // Never changes once it is published.
 
 constexpr auto kPanelHistory = std::chrono::seconds(60);
 constexpr size_t kPanelMeanTicks = 3;
+constexpr size_t kPanelMostFiles = 2000;
 
 // ---- Grouping rules. They work on a plain process table without system calls.
 
@@ -5833,6 +5862,7 @@ struct PanelProcess {
     // Seen at least once, which counts for as long as the process runs.
     bool showedWindow = false, hadHiddenWindow = false;
     bool finished = false;  // Exited after the previous refresh.
+    SampleTime finishedAt{};
     double cpu = 0, memoryMb = 0;
     // The decision. A finished starter keeps it for what it left behind, so a
     // row does not fall apart when the starter exits.
@@ -6013,7 +6043,10 @@ void DropFinishedPanelProcesses(PanelTable& table) {
         if (!process->finished) {
             return false;
         }
-        process->starter = nullptr;
+        // What it left behind can still find the next one that runs.
+        while (process->starter && process->starter->finished) {
+            process->starter = process->starter->starter;
+        }
         process->handle.close();
         auto it = table.byPid.find(process->pid);
         if (it != table.byPid.end() && it->second == process) {
@@ -6021,6 +6054,26 @@ void DropFinishedPanelProcesses(PanelTable& table) {
         }
         return true;
     });
+}
+
+// A row outlives the program that it is named after only for a while. An
+// installer that ended long ago must not stand for what it left behind. A program
+// that it started and that still runs keeps its own helpers.
+void ForgetOldPanelStarters(PanelTable& table, SampleTime now) {
+    for (const auto& process : table.processes) {
+        auto starter = process->starter;
+        if (!starter) {
+            continue;
+        }
+        auto root = starter->root ? starter->root : starter;
+        if (!root->finished || now - root->finishedAt <= kPanelHistory) {
+            continue;
+        }
+        while (starter && starter->finished) {
+            starter = starter == root ? nullptr : starter->starter;
+        }
+        process->starter = std::move(starter);
+    }
 }
 
 // Decides whether a program is a row of its own or belongs to its starter,
@@ -6495,7 +6548,7 @@ void ExtendPanelHistories(PanelHistories& histories,
 
 struct PanelSources {
     std::deque<PanelTotals> history;
-    // The rest is kept only while a panel is open.
+    // The rest is kept only while the apps are read.
     size_t samples = 0;  // How many of the totals were taken since then.
     PanelGpuSample gpu;
     std::vector<PanelDisk> disks;
@@ -6884,6 +6937,7 @@ void AveragePanelTotal(double& load, std::optional<double> PanelTotals::*total) 
 // Metrics thread only, right after a sample was collected.
 void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
     bool open = g_panelOpen;
+    bool reading = open || g_panelKept;
     UpdatePanelDrives(snapshot.capturedAt);
     PanelTotals totals;
     totals.at = snapshot.capturedAt;
@@ -6908,13 +6962,13 @@ void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) 
             sources.disks.push_back(drive.disk);
         }
     }
-    if (open) {
+    if (reading) {
         if (auto adapter = GetGpuAdapterInfo(settings.gpuAdapter)) {
             sources.gpuName = CleanPanelName(adapter->description);
             sources.gpu =
                 ReadPanelGpu(*adapter, UseSharedGpuMemory(*adapter, settings));
         }
-        if (!snapshot.gpuFanRpm) {
+        if (open && !snapshot.gpuFanRpm) {
             if (auto perfData = ReadGpuPerfData(settings)) {
                 snapshot.gpuFanRpm = perfData->FanRPM;
             }
@@ -6931,18 +6985,21 @@ void CollectPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) 
 
     std::lock_guard lock(g_panelMutex);
     sources.history = std::move(g_panelSources.history);
-    sources.samples = open ? g_panelSources.samples + 1 : 0;
+    sources.samples = reading ? g_panelSources.samples + 1 : 0;
     g_panelSources = std::move(sources);
     auto& history = g_panelSources.history;
     history.push_back(totals);
     while (totals.at - history.front().at > kPanelHistory) {
         history.pop_front();
     }
-    AveragePanelTotal(snapshot.cpu, &PanelTotals::cpu);
-    AveragePanelTotal(snapshot.gpu, &PanelTotals::gpu);
+    if (open) {
+        AveragePanelTotal(snapshot.cpu, &PanelTotals::cpu);
+        AveragePanelTotal(snapshot.gpu, &PanelTotals::gpu);
+    }
 }
 
 void RecordPanelSample(MetricsSnapshot& snapshot, const ModSettings& settings) {
+    KeepPanelSampler(settings.detailsPanel && settings.panelBackground);
     // Only this thread changes the history.
     if (!settings.detailsPanel) {
         if (!g_panelSources.history.empty()) {
@@ -6965,6 +7022,7 @@ void PreparePanelSources() {
 }
 
 void ClosePanelSources() {
+    KeepPanelSampler(false);
     if (HANDLE thread = g_panelDrives.thread.get();
         thread && WaitForSingleObject(thread, 200) == WAIT_TIMEOUT) {
         CancelSynchronousIo(thread);
@@ -6997,7 +7055,8 @@ struct PanelProcessorTimes {
     double total = 0, idle = 0, interrupts = 0;
 };
 
-// The opening that the app reader works for; 0 while no panel is open.
+// What the app reader works for: an opening, or a time without one while the
+// apps are read all the time. 0 while nobody needs them.
 std::atomic<uint32_t> g_panelRun{0};
 
 class PanelSampler {
@@ -7022,6 +7081,7 @@ class PanelSampler {
     std::optional<uint64_t> ReadDiskWork(HANDLE process) const;
     void ReadFolders();
     void ReadServices();
+    void NameService(PanelProcess& process) const;
     std::wstring DosPath(std::wstring path);
     std::wstring ReadImagePath(uint32_t pid);
     const FileFacts& ReadFileFacts(const std::wstring& path);
@@ -7030,7 +7090,7 @@ class PanelSampler {
     std::shared_ptr<PanelProcess> DescribeProcess(
         const SYSTEM_PROCESS_INFORMATION& row);
     uint32_t ReadConsoleHost(HANDLE process) const;
-    bool UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows);
+    bool UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows, SampleTime at);
     void MeasureDiskWork(bool busy);
     void MarkWindows();
 
@@ -7050,6 +7110,7 @@ class PanelSampler {
     std::unordered_map<std::wstring, FileFacts> files_;
     std::unordered_map<std::wstring, std::wstring> appNames_;
     std::unordered_map<uint32_t, Service> services_;
+    bool serviceStarted_ = false;  // Before the previous refresh.
     PanelTable table_;
     std::optional<PanelProcessorTimes> processors_;
     std::deque<PanelTick> ticks_;
@@ -7229,6 +7290,15 @@ void PanelSampler::ReadServices() {
         }
         if (complete) {
             return;
+        }
+    }
+}
+
+void PanelSampler::NameService(PanelProcess& process) const {
+    if (auto it = services_.find(process.pid); it != services_.end()) {
+        process.updatesWindows = it->second.updatesWindows;
+        if (process.file == L"svchost.exe") {
+            process.service = it->second.name;
         }
     }
 }
@@ -7430,12 +7500,7 @@ std::shared_ptr<PanelProcess> PanelSampler::DescribeProcess(
     process->console = facts.console;
     process->headless = Contains(process->file, L"headless") ||
                         IsHeadlessBrowser(*process);
-    if (auto it = services_.find(process->pid); it != services_.end()) {
-        process->updatesWindows = it->second.updatesWindows;
-        if (process->file == L"svchost.exe") {
-            process->service = it->second.name;
-        }
-    }
+    NameService(*process);
     ClassifyPanelProcess(*process, folders_);
     return process;
 }
@@ -7450,8 +7515,9 @@ uint32_t PanelSampler::ReadConsoleHost(HANDLE process) const {
                : 0;
 }
 
-// False when the panel was closed in the meantime.
-bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
+// False when nobody needs the apps any more.
+bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows,
+                               SampleTime at) {
     std::unordered_map<uint32_t, const SYSTEM_PROCESS_INFORMATION*> byPid;
     std::vector<const SYSTEM_PROCESS_INFORMATION*> fresh;
     auto pidOf = [](HANDLE id) {
@@ -7510,7 +7576,9 @@ bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
             continue;
         }
         process->finished = true;
+        process->finishedAt = at;
         process->memoryMb = 0;
+        services_.erase(process->pid);  // Another program can get the number.
         FILETIME created, exited, kernel, user;
         int64_t cpuTime = process->cpuTime;
         if (process->handle && GetProcessTimes(process->handle.get(), &created,
@@ -7521,8 +7589,17 @@ bool PanelSampler::UpdateTable(const SYSTEM_PROCESS_INFORMATION* rows) {
         measure(*process, cpuTime, process->transferred);
     }
 
-    if (servicesChanged) {
+    // A host that has just started may not have its service yet.
+    bool again = std::exchange(serviceStarted_, servicesChanged);
+    if (servicesChanged || again) {
         ReadServices();
+    }
+    if (again) {
+        for (const auto& process : table_.processes) {
+            if (process->service.empty()) {
+                NameService(*process);
+            }
+        }
     }
     std::sort(fresh.begin(), fresh.end(), [](auto* a, auto* b) {
         return a->CreateTime.QuadPart < b->CreateTime.QuadPart;
@@ -7587,8 +7664,12 @@ void PanelSampler::MarkWindows() {
 std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     auto processors = ReadProcessorTimes();
     auto* rows = ReadProcessList();
-    if (!processors || !rows || !UpdateTable(rows)) {
+    if (!processors || !rows || !UpdateTable(rows, at)) {
         return std::nullopt;
+    }
+    if (!g_panelOpen) {
+        // An open panel keeps its rows.
+        ForgetOldPanelStarters(table_, at);
     }
     MarkWindows();
 
@@ -7640,6 +7721,9 @@ std::optional<PanelData> PanelSampler::Refresh(SampleTime at) {
     ReadMemory(memory);
     data.systemMemoryMb = std::max(0.0, memory.ramUsedGb * 1024 - appMemory);
     DropFinishedPanelProcesses(table_);
+    if (files_.size() > kPanelMostFiles) {
+        files_.clear();  // Compilers and installers start ever new programs.
+    }
     return data;
 }
 
@@ -7649,6 +7733,13 @@ void PublishPanelData(uint32_t run, PanelData data) {
     if (g_panelRun == run) {
         g_panelData = std::move(published);
     }
+}
+
+// Without a panel the apps are read as often as the widget changes.
+std::chrono::seconds PanelInterval(const ModSettings& settings) {
+    int period = g_panelPeriod;
+    return std::chrono::seconds(
+        g_panelOpen ? period : std::max(period, settings.updateInterval));
 }
 
 // Just after a metrics sample, so that both describe the same second.
@@ -7681,7 +7772,8 @@ void RunPanelSampler(uint32_t run) {
     auto sampler = std::make_unique<PanelSampler>(run);
     PublishPanelData(run, sampler->Describe());
     // The first refresh reads the names of all programs and doesn't count.
-    int slowRefreshes = -1;
+    // After it, slow refreshes in a row count up and quick ones down.
+    std::optional<int> pace;
     while (true) {
         auto started = SampleTime::clock::now();
         if (auto data = sampler->Refresh(started)) {
@@ -7690,29 +7782,37 @@ void RunPanelSampler(uint32_t run) {
         if (g_panelRun != run) {
             return;
         }
-        auto now = SampleTime::clock::now();
-        bool slow = slowRefreshes >= 0 &&
-                    now - started > std::chrono::milliseconds(30);
-        slowRefreshes = slow ? slowRefreshes + 1 : 0;
-        if (slowRefreshes == 3) {
+        bool slow = SampleTime::clock::now() - started >
+                    std::chrono::milliseconds(30);
+        pace = !pace ? 0
+               : slow ? std::max(*pace, 0) + 1
+                      : std::max(std::min(*pace, 0) - 1, -61);
+        if (*pace == 3) {
             g_panelPeriod = 2;
+        } else if (*pace == -60) {
+            g_panelPeriod = 1;
         }
-        auto wait = std::chrono::ceil<std::chrono::milliseconds>(
-            NextPanelRefresh(started, now,
-                             std::chrono::seconds(g_panelPeriod)) -
-            now);
-        if (WaitForSingleObject(g_panelSamplerWakeEvent,
-                                static_cast<DWORD>(wait.count())) ==
-            WAIT_FAILED) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
-        if (g_panelRun != run) {
-            return;
+        for (DWORD result = WAIT_OBJECT_0; result == WAIT_OBJECT_0;) {
+            auto now = SampleTime::clock::now();
+            auto wait = std::chrono::ceil<std::chrono::milliseconds>(
+                NextPanelRefresh(started, now,
+                                 PanelInterval(*CurrentSettings())) -
+                now);
+            result = WaitForSingleObject(g_panelSamplerWakeEvent,
+                                         static_cast<DWORD>(wait.count()));
+            if (result == WAIT_FAILED) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            // A panel that opens ends a longer wait.
+            ResetEvent(g_panelSamplerWakeEvent);
+            if (g_panelRun != run) {
+                return;
+            }
         }
     }
 }
 
-// Ends soon after the panel closes. If it is still busy when a panel opens
+// Ends soon after nobody needs the apps. If it is still busy when a panel opens
 // again, it carries on with that one.
 void PanelSamplerProc() {
     while (true) {
@@ -7739,56 +7839,92 @@ void PanelSamplerProc() {
     }
 }
 
-// Called when a panel opens. Doesn't wait for anything.
-bool StartPanelSampler() {
-    {
-        std::lock_guard lock(g_panelSamplerMutex);
-        if (g_unloading) {
+// The next two need g_panelSamplerMutex and don't wait for anything.
+bool BeginPanelRun() {
+    if (g_unloading) {
+        return false;
+    }
+    if (g_panelSampler && g_panelSamplerDone) {
+        g_panelSampler->join();
+        g_panelSampler.reset();
+    }
+    if (!g_panelSamplerWakeEvent) {
+        g_panelSamplerWakeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_panelSamplerWakeEvent) {
+            Wh_Log(L"Creating the panel event failed: %u", GetLastError());
             return false;
         }
-        if (g_panelSampler && g_panelSamplerDone) {
-            g_panelSampler->join();
-            g_panelSampler.reset();
-        }
-        if (!g_panelSamplerWakeEvent) {
-            g_panelSamplerWakeEvent =
-                CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!g_panelSamplerWakeEvent) {
-                Wh_Log(L"Creating the panel event failed: %u", GetLastError());
-                return false;
-            }
-        }
-        if (!g_panelRun) {
-            g_panelPeriod = 1;
-            g_panelRun = ++g_lastPanelRun;
-        }
-        if (!g_panelSampler) {
-            g_panelSamplerDone = false;
-            try {
-                g_panelSampler.emplace(PanelSamplerProc);
-            } catch (...) {
-                g_panelRun = 0;
-                Wh_Log(L"Starting the panel thread failed");
-                return false;
-            }
-        }
-        g_panelOpen = true;
     }
-    WakeMetricsWorker();
+    if (!g_panelRun) {
+        g_panelPeriod = 1;
+        g_panelRun = ++g_lastPanelRun;
+    }
+    if (!g_panelSampler) {
+        g_panelSamplerDone = false;
+        try {
+            g_panelSampler.emplace(PanelSamplerProc);
+        } catch (...) {
+            g_panelRun = 0;
+            Wh_Log(L"Starting the panel thread failed");
+            return false;
+        }
+    }
     return true;
 }
 
-// Called when the panel closes, on the thread of the taskbar. It doesn't wait
-// either: the thread can be reading a file on a drive that has to wake up.
-void StopPanelSampler() {
-    std::lock_guard lock(g_panelSamplerMutex);
-    g_panelOpen = false;
+// The thread can be reading a file on a drive that has to wake up.
+void EndPanelRun() {
     g_panelRun = 0;
     if (g_panelSamplerWakeEvent) {
         SetEvent(g_panelSamplerWakeEvent);
     }
     std::lock_guard dataLock(g_panelMutex);
     g_panelData.reset();
+}
+
+// Called when a panel opens, on the thread of the taskbar.
+bool StartPanelSampler() {
+    {
+        std::lock_guard lock(g_panelSamplerMutex);
+        if (!BeginPanelRun()) {
+            return false;
+        }
+        g_panelOpen = true;
+        SetEvent(g_panelSamplerWakeEvent);
+    }
+    WakeMetricsWorker();
+    return true;
+}
+
+// Called when the panel closes, on the thread of the taskbar.
+void StopPanelSampler() {
+    std::lock_guard lock(g_panelSamplerMutex);
+    g_panelOpen = false;
+    if (!g_panelKept) {
+        EndPanelRun();
+    }
+}
+
+// Metrics thread only, with new settings and every sample: whether the apps are
+// read while no panel is open. It must not wake that thread, which can be on its
+// way out.
+void KeepPanelSampler(bool keep) {
+    if (!keep && !g_panelKept) {
+        return;
+    }
+    std::lock_guard lock(g_panelSamplerMutex);
+    g_panelKept = keep && BeginPanelRun();
+    if (!g_panelKept && !g_panelOpen) {
+        EndPanelRun();
+    }
+}
+
+// The reader works out its next turn again, for example for a new interval.
+void WakePanelSampler() {
+    std::lock_guard lock(g_panelSamplerMutex);
+    if (g_panelSamplerWakeEvent) {
+        SetEvent(g_panelSamplerWakeEvent);
+    }
 }
 
 // Not on the thread of the taskbar.
@@ -7801,10 +7937,11 @@ void JoinPanelThread(std::thread& thread) {
 
 // Called before the mod is unloaded, when nothing can start the thread again.
 void JoinPanelSampler() {
-    StopPanelSampler();
     std::optional<std::thread> thread;
     {
         std::lock_guard lock(g_panelSamplerMutex);
+        g_panelOpen = g_panelKept = false;
+        EndPanelRun();
         thread.swap(g_panelSampler);
     }
     if (thread) {
@@ -14724,6 +14861,7 @@ struct WidgetPanel {
     size_t mainCount = 0;
     SampleTime orderAt{}, leaderAt{};
     PanelPage orderPage = PanelPage::Cpu, leaderPage = PanelPage::Cpu;
+    bool orderReady = false;  // Sorted with known loads.
     std::wstring leader;
     bool idle = false, networkLabel = true;
     AlertLevel vramLevel = AlertLevel::Normal;
@@ -15091,7 +15229,7 @@ AlertLevel PanelAlert(const std::vector<PanelTotals>& totals,
                  : AlertLevel::Normal;
 }
 
-PanelInput ReadPanelInput() {
+PanelInput ReadPanelInput(const WidgetPanel& p) {
     PanelInput in;
     in.settings = CurrentSettings();
     in.time = SampleTime::clock::now();
@@ -15105,6 +15243,12 @@ PanelInput ReadPanelInput() {
     in.totals = PanelTotalsHistory();
     in.data = LatestPanelData();
     in.end = in.totals.empty() ? in.time : in.totals.back().at;
+    if (in.data && in.data->appsReady && in.end < p.openedAt) {
+        // The apps are means of seconds, and so are the totals of an open
+        // panel. Its first sample is still to come.
+        in.now.cpu = in.data->cpu;
+        in.now.gpu = in.data->gpu;
+    }
     in.gap =
         std::chrono::seconds(std::max(5, in.settings->updateInterval * 3));
     const auto& s = *in.settings;
@@ -15392,6 +15536,8 @@ bool PanelListFocused(const WidgetPanel& p) {
                           p.shown.end();
 }
 void UpdatePanelOrder(WidgetPanel& p, const PanelInput& in) {
+    bool ready = in.data->appsReady;
+    auto by = ready ? p.page : PanelPage::Memory;
     std::vector<const PanelApp*> apps;
     for (const auto& app : in.data->apps) {
         if (p.page != PanelPage::Gpu || app.gpu > 0 ||
@@ -15399,23 +15545,24 @@ void UpdatePanelOrder(WidgetPanel& p, const PanelInput& in) {
             apps.push_back(&app);
     }
     std::stable_sort(apps.begin(), apps.end(), [&](auto* a, auto* b) {
-        bool first = PanelNotable(*a, p.page);
-        bool second = PanelNotable(*b, p.page);
-        return first != second ? first : PanelHeavier(*a, *b, p.page);
+        bool first = PanelNotable(*a, by);
+        bool second = PanelNotable(*b, by);
+        return first != second ? first : PanelHeavier(*a, *b, by);
     });
     bool frozen =
         p.pointerOver || !p.selected.empty() || PanelListFocused(p);
-    if (p.order.empty() || p.orderPage != p.page ||
+    if (p.order.empty() || p.orderPage != p.page || p.orderReady != ready ||
         (!frozen && in.time - p.orderAt >= kPanelOrderInterval)) {
         p.order.clear();
         for (auto* app : apps)
             p.order.push_back(app->key);
         p.mainCount = static_cast<size_t>(
             std::count_if(apps.begin(), apps.end(), [&](auto* app) {
-                return PanelNotable(*app, p.page);
+                return PanelNotable(*app, by);
             }));
         p.orderAt = in.time;
         p.orderPage = p.page;
+        p.orderReady = ready;
         return;
     }
     // Between two sorts closed apps leave and new ones join at the end.
@@ -15565,7 +15712,16 @@ std::wstring PanelAppName(const PanelFormat& t, const PanelApp& app) {
     return app.name;
 }
 
-void UpdatePanelParts(WidgetPanel& p, const PanelApp& app) {
+// Loads are unknown until the second reading of the apps.
+std::wstring PanelLoadText(const PanelFormat& t,
+                           const PanelData& data,
+                           double load) {
+    return data.appsReady ? t.Percent(load) : L"-";
+}
+
+void UpdatePanelParts(WidgetPanel& p,
+                      const PanelData& data,
+                      const PanelApp& app) {
     const auto& t = p.text;
     bool memory = p.page == PanelPage::Memory;
     std::vector<const PanelAppPart*> parts;
@@ -15581,7 +15737,7 @@ void UpdatePanelParts(WidgetPanel& p, const PanelApp& app) {
     double cpu = app.cpu, mb = app.memoryMb;
     auto fill = [&](size_t index, std::wstring label, std::wstring note,
                     double partCpu, double partMb) {
-        auto first = t.Percent(partCpu), second = t.Memory(partMb);
+        auto first = PanelLoadText(t, data, partCpu), second = t.Memory(partMb);
         FillPanelRow(p, *p.parts[index],
                      {.label = std::move(label),
                       .note = std::move(note),
@@ -15620,12 +15776,13 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
                        std::optional<double> vram) {
         auto memory = t.Memory(mb);
         auto video = vram ? t.Memory(*vram) : std::wstring(L"-");
+        auto load = PanelLoadText(t, data, cpu);
         return page == PanelPage::Memory
-                   ? std::pair(t.Percent(cpu), memory)
+                   ? std::pair(load, memory)
                : page == PanelPage::Gpu
                    ? std::pair(video, in.now.gpuAvailable ? t.Percent(gpu)
                                                           : std::wstring(L"-"))
-                   : std::pair(memory, t.Percent(cpu));
+                   : std::pair(memory, load);
     };
     std::vector<UIElement> wanted;
     double restCpu = 0, restMb = 0, restGpu = 0;
@@ -15662,7 +15819,7 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
              .chevron = !family    ? L""
                         : expanded ? L"\uE70E"
                                    : L"\uE70D",
-             .muted = PanelAppLoad(*app, page) <= 0,
+             .muted = data.appsReady && PanelAppLoad(*app, page) <= 0,
              .selected = selected,
              .windows = app->isWindows,
              .icon = &app->iconSource,
@@ -15675,7 +15832,7 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
         wanted.push_back(row.root);
         p.contentHeight += kPanelRowHeight;
         if (expanded) {
-            UpdatePanelParts(p, *app);
+            UpdatePanelParts(p, data, *app);
             wanted.push_back(p.partList);
         }
     }
@@ -15686,12 +15843,13 @@ void UpdatePanelTable(WidgetPanel& p, const PanelInput& in) {
               std::tuple(L"\1interrupts", kPanelInterrupts,
                          data.interruptsCpu)}) {
             auto& row = PanelRowFor(p, key);
+            auto load = PanelLoadText(t, data, value);
             FillPanelRow(p, row,
                          {.label = t(name),
-                          .main = t.Percent(value),
+                          .main = load,
                           .muted = std::llround(value * 10) == 0,
                           .enabled = false,
-                          .narrator = t(name) + L", " + t.Percent(value)});
+                          .narrator = t(name) + L", " + load});
             wanted.push_back(row.root);
             p.contentHeight += kPanelRowHeight;
         }
@@ -15770,6 +15928,12 @@ void ShowPanelDrives(WidgetPanel& p, const PanelInput& in) {
     ShowPanelList(p, wanted);
 }
 
+// The names and the memory of the apps are known a second before their loads.
+bool PanelListReady(const WidgetPanel& p, const PanelInput& in) {
+    return in.data && (in.data->appsReady || (!in.data->apps.empty() &&
+                                              p.page != PanelPage::Gpu));
+}
+
 PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
     const auto& t = p.text;
     const auto& now = in.now;
@@ -15822,7 +15986,9 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
         data && !p.selected.empty() ? FindPanelApp(*data, p.selected) : nullptr;
     bool ready = data && data->appsReady;
     const PanelApp* app = selected ? selected
-                          : ready && p.page != PanelPage::Disk
+                          : (ready && p.page != PanelPage::Disk) ||
+                                  (p.page == PanelPage::Memory &&
+                                   PanelListReady(p, in))
                               ? PanelLeader(p, in)
                               : nullptr;
     auto across = [&] {
@@ -15832,8 +15998,11 @@ PanelTop DescribePanelTop(WidgetPanel& p, const PanelInput& in) {
                       selected->key != L"tools" && selected->key != L"wsl";
         top.heading = family ? t(kPanelFamily, {name}) : name;
         top.summary = t(kPanelAcross,
-                        {t.Percent(selected->cpu), t.Memory(selected->memoryMb),
-                         now.gpuAvailable ? t.Percent(selected->gpu) : L"-"});
+                        {PanelLoadText(t, *data, selected->cpu),
+                         t.Memory(selected->memoryMb),
+                         now.gpuAvailable
+                             ? PanelLoadText(t, *data, selected->gpu)
+                             : L"-"});
     };
     // Without a leading app the total decides: it can consist of many small
     // loads, finished programs or the work of a driver.
@@ -15963,7 +16132,7 @@ bool PanelHasGraph(const WidgetPanel& p) {
 void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
     const auto& t = p.text;
     bool disk = p.page == PanelPage::Disk;
-    bool ready = in.data && in.data->appsReady;
+    bool ready = PanelListReady(p, in);
     if (ready && !disk) {
         UpdatePanelOrder(p, in);
         // The heading must not stay with an app that is not in the list.
@@ -16039,7 +16208,7 @@ void UpdatePanelPage(WidgetPanel& p, const PanelInput& in) {
 }
 
 void UpdatePanel(WidgetPanel& p) {
-    auto in = ReadPanelInput();
+    auto in = ReadPanelInput(p);
     UpdatePanelPalette(p, in.settings);
     UpdatePanelRail(p, in);
     UpdatePanelPage(p, in);
@@ -16463,7 +16632,7 @@ void TogglePanel(WidgetPanel& p) {
             if (!StartPanelSampler())
                 Wh_Log(L"Details panel: apps are unavailable");
         }
-        auto in = ReadPanelInput();
+        auto in = ReadPanelInput(p);
         p.page = in.cpu == AlertLevel::Critical   ? PanelPage::Cpu
                  : in.ram == AlertLevel::Critical ? PanelPage::Memory
                  : in.gpu == AlertLevel::Critical ? PanelPage::Gpu

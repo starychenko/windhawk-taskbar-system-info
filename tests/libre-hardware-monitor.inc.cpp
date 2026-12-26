@@ -824,7 +824,8 @@ void LhmWorkerLifecycle() {
         Check(StartMetricsWorker(), "the metrics thread starts");
         Check(WaitUntil([&] { return !published().empty(); }), "samples arrive");
         largestAllocation = 0;
-        WakeMetricsWorker();
+        Check(WaitUntil([&] { return logged(L"sample skipped") == 1; }), "a skipped sample is logged");
+        WakeMetricsWorker();  // A panel opens. This step needs no memory.
         Sleep(1500);
         auto during = published().size();
         Sleep(2500);

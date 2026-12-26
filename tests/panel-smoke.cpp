@@ -162,8 +162,11 @@ void Measure(int refreshes, bool printApps) {
 
 void Lifecycle() {
     double slowestStart = 0, slowestStop = 0;
-    DWORD before = 0;
-    for (int round = 0; round < 2; round++) {
+    DWORD before = 0, after = 0;
+    // Windows loads some parts late on a busy PC. A leak grows in every round.
+    int rounds = 0;
+    while (rounds < 2 || (rounds < 5 && after >= before + 20)) {
+        before = after;
         // Closed right away, during the first refresh and after it.
         for (int delay : {0, 5, 30, 120, 300, 1500, 0, 0}) {
             auto started = Clock::now();
@@ -181,14 +184,12 @@ void Lifecycle() {
                 failures++;
             }
         }
-        if (!round) {
-            before = Handles();
-        }
+        after = Handles();
+        rounds++;
     }
-    DWORD after = Handles();
-    std::printf("opened and closed 16 times: start up to %.1f ms, stop up to %.1f "
+    std::printf("opened and closed %d times: start up to %.1f ms, stop up to %.1f "
                 "ms, handles %lu -> %lu\n",
-                slowestStart, slowestStop, before, after);
+                rounds * 8, slowestStart, slowestStop, before, after);
     Expect(slowestStop < 50, "closing waits for nothing");
     Expect(after < before + 20, "no handles are left behind");
 
@@ -211,6 +212,40 @@ void Lifecycle() {
     Expect(!g_panelSampler && !LatestPanelData(), "an unload leaves nothing");
 }
 
+double ProcessMilliseconds() {
+    FILETIME created, exited, kernel, user;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    return static_cast<double>(FileTimeValue(kernel) + FileTimeValue(user)) / 1e4;
+}
+
+// What it costs to read the apps while no panel is open.
+void Background(ModSettings settings) {
+    settings.updateInterval = 1;
+    double cost[2]{};
+    for (bool keep : {false, true}) {
+        settings.panelBackground = keep;
+        g_settings = std::make_shared<const ModSettings>(settings);
+        WakeMetricsWorker();
+        Sleep(3500);
+        double before = ProcessMilliseconds();
+        Sleep(10000);
+        cost[keep] = (ProcessMilliseconds() - before) / 10;
+    }
+    std::printf("closed panel, processor time per second: %.1f ms without the apps, %.1f ms with them\n",
+                cost[0], cost[1]);
+    auto data = LatestPanelData();
+    Expect(data && data->appsReady && !g_panelOpen, "the apps are read while no panel is open");
+    size_t longest = 0;
+    for (const PanelApp& app : data->apps) longest = std::max(longest, app.cpuHistory.size());
+    Expect(longest >= 10, "their graphs are there before the panel opens");
+    StartPanelSampler();
+    data = LatestPanelData();
+    Expect(data && data->appsReady && SumsMatch(*data), "a panel that opens has its list at once");
+    StopPanelSampler();
+    JoinPanelSampler();
+    Expect(!g_panelSampler && !LatestPanelData(), "an unload leaves nothing of it");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -227,6 +262,7 @@ int main(int argc, char** argv) {
 
     ModSettings settings;
     settings.detailsPanel = true;
+    settings.panelBackground = false;
     settings.updateInterval = 2;
     g_settings = std::make_shared<const ModSettings>(settings);
     Expect(StartMetricsWorker(), "the metrics worker starts");
@@ -242,6 +278,8 @@ int main(int argc, char** argv) {
     Measure(20, argc > 1 && std::string_view(argv[1]) == "--apps");
     g_panelOpen = false;
     Lifecycle();
+    Background(settings);
+    g_unloading = true;  // As in the mod: from here on nothing starts again.
 
     auto history = PanelTotalsHistory();
     int known[6]{};
