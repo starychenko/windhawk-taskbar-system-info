@@ -282,7 +282,15 @@ inline SOCKET WSAAPI OpenSocket(int family, int type, int protocol,
 inline std::atomic<bool> driveStuck{false};
 inline std::atomic<int> driveQuestions{0};
 inline std::atomic<LONGLONG> driveClock{0};
-inline HANDLE driveAnswers = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+// A canceled question takes a while to end, and no other may follow it.
+inline std::atomic<bool> driveCanceled{false};
+inline std::atomic<int> driveAskedLater{0};
+// Nobody writes to this pipe, so a read waits in Windows until it is canceled.
+inline HANDLE driveSilence = [] {
+    HANDLE read = nullptr, write = nullptr;
+    CreatePipe(&read, &write, nullptr, 0);
+    return read;
+}();
 inline HANDLE WINAPI OpenFile(LPCWSTR name, DWORD access, DWORD share,
                               LPSECURITY_ATTRIBUTES security, DWORD disposition,
                               DWORD flags, HANDLE content) {
@@ -305,6 +313,7 @@ inline BOOL WINAPI AskDevice(HANDLE, DWORD code, LPVOID input, DWORD, LPVOID out
         counters->BytesWritten.QuadPart = seconds * 5 * 1024 * 1024;
         return TRUE;
     }
+    if (driveCanceled) ++driveAskedLater;
     auto property = static_cast<STORAGE_PROPERTY_QUERY*>(input)->PropertyId;
     if (property == StorageDeviceProperty) {
         auto* device = static_cast<STORAGE_DEVICE_DESCRIPTOR*>(output);
@@ -318,7 +327,14 @@ inline BOOL WINAPI AskDevice(HANDLE, DWORD code, LPVOID input, DWORD, LPVOID out
         return TRUE;
     }
     ++driveQuestions;
-    if (driveStuck) WaitForSingleObject(driveAnswers, INFINITE);
+    if (driveStuck) {
+        BYTE byte = 0;
+        DWORD count = 0;
+        ReadFile(driveSilence, &byte, 1, &count, nullptr);
+        driveCanceled = true;
+        Sleep(900);
+        return FALSE;
+    }
     auto* log = static_cast<BYTE*>(output) + 8 + sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
     log[1] = (273 + 41) & 0xFF;
     log[2] = (273 + 41) >> 8;

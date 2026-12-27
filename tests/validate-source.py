@@ -154,7 +154,7 @@ def main() -> int:
 
     expected = {
         "id": "taskbar-system-info",
-        "version": "1.12.0",
+        "version": "1.12.1",
         "author": "Yevhenii Starychenko",
         "github": "https://github.com/starychenko",
         "license": "GPL-3.0",
@@ -382,6 +382,9 @@ def main() -> int:
         assert removed not in source.lower(), f"Unexpected dependency: {removed}"
     assert "[[clang::no_destroy]] LhmWorker g_lhm;" in source
     assert "catch (...)" in extract_cpp_function(source, "LhmWorkerProc")
+    # Windhawk frees the module once. No thread may keep it or outlive it.
+    assert "FreeLibrary" not in source
+    assert "GET_MODULE_HANDLE_EX_FLAG_PIN" not in source
     assert "StopLhmWorker();" in extract_cpp_function(source, "CloseMetricSources")
     assert "FetchLhmData(" not in extract_cpp_function(
         source, "ReadLibreHardwareMonitor"

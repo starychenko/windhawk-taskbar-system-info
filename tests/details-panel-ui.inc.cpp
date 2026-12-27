@@ -21,6 +21,7 @@ LRESULT CALLBACK CloakPanelPopup(int code, WPARAM window, LPARAM value) {
 struct PanelScene {
     int ageSeconds = 60;  // How long the panel has been open.
     bool hot = false, sensors = true;
+    double extraHeat = 0;  // Of the processor.
 };
 void PublishPanelScene(const PanelScene& scene) {
     auto now = SampleTime::clock::now();
@@ -99,7 +100,7 @@ void PublishPanelScene(const PanelScene& scene) {
     sample.ram = 47.5; sample.ramUsedGb = 30.4; sample.ramTotalGb = 63.9;
     sample.vram = 8.4; sample.vramUsedGb = 2.0; sample.vramTotalGb = 23.9;
     sample.netDownBytes = 22 * 1024; sample.netUpBytes = 87 * 1024;
-    if (scene.sensors) sample.cpuTemp = scene.hot ? 87 : 68;
+    if (scene.sensors) sample.cpuTemp = (scene.hot ? 87 : 68) + scene.extraHeat;
     sample.gpuTemp = scene.hot ? 81 : 49;
     for (int i = 0; i <= 60; ++i) {
         PanelTotals total;
@@ -110,7 +111,8 @@ void PublishPanelScene(const PanelScene& scene) {
         total.ram = wave(back, 47.5, .5, 12);
         total.gpu = scene.hot ? std::min(64.0, 2 + i * 4.0) : .1;
         total.disk = std::max(0.0, wave(back, 22.7, back > 24 && back < 34 ? -30 : 14, 7));
-        if (scene.sensors) total.cpuTemp = scene.hot ? std::min(87.0, 64 + i * .6) : wave(back, 68, 4, 11);
+        if (scene.sensors)
+            total.cpuTemp = (scene.hot ? std::min(87.0, 64 + i * .6) : wave(back, 68, 4, 11)) + scene.extraHeat;
         total.gpuTemp = scene.hot ? std::min(81.0, 52 + i * .6) : 49;
         total.diskTemp = 53;
         panelTest::totals.push_back(total);
@@ -582,6 +584,14 @@ void DetailsPanelChecks(Windows::UI::Xaml::Hosting::DesktopWindowXamlSource isla
     PanelCheck(fixture.Until([&] { return p->resources[0].alarm.Visibility() == Visibility::Visible; }) &&
                    p->open && p->resources[0].alarm.Child().as<TextBlock>().Text() == L"Hot 68 \u00B0C" &&
                    fixture.Text(*p, L"Peak") == L"Above 60 \u00B0C for over a minute", "a new limit was not applied");
+    // The graph ends at 100 degrees, the highest limit is above that.
+    apply([](auto& s) { s.cpuWarningTemp = 90; s.cpuCriticalTemp = 105; });
+    PublishPanelScene({.extraHeat = 40});
+    PanelCheck(fixture.Until([&] { return fixture.Text(*p, L"LimitLabel") == L"105\u00B0"; }) &&
+                   PanelPart<XamlRectangle>(*p, L"LimitMark").Visibility() == Visibility::Visible &&
+                   Canvas::GetTop(PanelPart<XamlRectangle>(*p, L"LimitMark")) >= 0,
+               "a limit above 100 degrees left the graph");
+    PublishPanelScene({});
     apply([](auto& s) { s.adaptiveColors = false; s.graphColor = L"#112233"; });
     PanelCheck(fixture.Until([&] { return PanelBrush(*p, L"Accent").Color() == Color{255, 17, 34, 51}; }),
                "the graph color setting was not applied");
