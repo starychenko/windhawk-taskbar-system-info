@@ -6640,11 +6640,11 @@ std::optional<double> ReadPanelDriveTemperature(HANDLE device) {
                                           : std::nullopt;
 }
 
-// A request that fails may have been canceled, so `stop` is read before the next.
+// Every request can be the canceled one, so `stop` is read before the next.
 void ReadPanelDrive(PanelDrive& drive, const std::atomic<bool>& stop) {
     auto device = OpenPanelDevice(L"\\\\.\\PhysicalDrive" +
                                   std::to_wstring(drive.number));
-    if (!device) {
+    if (!device || stop) {
         return;
     }
     if (auto counters = ReadPanelDriveCounters(device.get())) {
@@ -6665,7 +6665,7 @@ void ReadPanelDrive(PanelDrive& drive, const std::atomic<bool>& stop) {
             drive.disk.model = CleanPanelName(
                 FixedAnsiToWide(buffer + model, sizeof(buffer) - model));
         }
-        if (descriptor->BusType == BusTypeNvme) {
+        if (descriptor->BusType == BusTypeNvme && !stop) {
             drive.disk.temp = ReadPanelDriveTemperature(device.get());
         }
     }
@@ -6697,7 +6697,7 @@ std::vector<PanelDrive> ReadPanelDrives(bool everything,
         // A volume on several drives counts for the first of them.
         VOLUME_DISK_EXTENTS extents{};
         auto device = OpenPanelDevice(L"\\\\.\\" + volume);
-        if (!device ||
+        if (!device || stop ||
             (!AskPanelDevice(device.get(), IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
                              nullptr, 0, &extents, sizeof(extents)) &&
              GetLastError() != ERROR_MORE_DATA) ||
@@ -6716,8 +6716,9 @@ std::vector<PanelDrive> ReadPanelDrives(bool everything,
         disk.volumes += (disk.volumes.empty() ? L"" : L", ") + volume;
         disk.system |= system;
         ULARGE_INTEGER total{}, free{};
-        if (everything && GetDiskFreeSpaceExW((volume + L"\\").c_str(), nullptr,
-                                              &total, &free)) {
+        if (everything && !stop &&
+            GetDiskFreeSpaceExW((volume + L"\\").c_str(), nullptr, &total,
+                                &free)) {
             disk.totalGb += static_cast<double>(total.QuadPart) / kGiB;
             disk.freeGb += static_cast<double>(free.QuadPart) / kGiB;
         }
