@@ -568,15 +568,14 @@ void PanelStuckDrive() {
     HANDLE thread = nullptr;
     DuplicateHandle(GetCurrentProcess(), g_panelDrives.thread.get(), GetCurrentProcess(), &thread, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
-    auto started = SampleTime::clock::now();
+    // The code of the mod can go right after this, so the thread must be gone.
     CloseMetricSources();
-    Check(SampleTime::clock::now() - started < std::chrono::seconds(1) && PanelTotalsHistory().empty(),
-          "stopping does not wait for the drive");
-    Check(WaitForSingleObject(thread, 0) == WAIT_TIMEOUT, "the question is still open");
-    fake::driveStuck = false;
-    SetEvent(fake::driveAnswers);
-    Check(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "a late answer ends the thread and touches nothing");
+    Check(fake::driveCanceled && WaitForSingleObject(thread, 0) == WAIT_OBJECT_0,
+          "stopping cancels the question and waits until its thread has ended");
+    Check(!fake::driveAskedLater, "a canceled question is the last one");
+    Check(PanelTotalsHistory().empty(), "stopping forgets the samples");
     CloseHandle(thread);
+    fake::driveStuck = fake::driveCanceled = false;
     next(1);
     WaitForPanelDrives();
     next(1);

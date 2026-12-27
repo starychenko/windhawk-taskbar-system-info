@@ -337,6 +337,54 @@ void TaskbarThread(std::string_view steps, bool first, bool ends) {
         Fail("exception " + Hex(static_cast<uint32_t>(to_hresult())));
     }
 }
+// What the mod left on a thread that has ended. Another thread may forget these
+// objects but not release them. The test keeps each one alive to read its count.
+struct LeftObject {
+    const char* name;
+    ::IUnknown* object;
+    ULONG count;
+};
+std::vector<LeftObject> leftObjects;
+ULONG References(::IUnknown* object) {
+    object->AddRef();
+    return object->Release();
+}
+void HoldLeftObjects() {
+    auto hold = [](const char* name, winrt::Windows::Foundation::IUnknown const& object) {
+        if (auto* unknown = static_cast<::IUnknown*>(get_abi(object)))
+            leftObjects.push_back({name, unknown, unknown->AddRef()});
+    };
+    auto holdPanel = [&](const WidgetPanel* panel) {
+        if (!panel) return;
+        hold("a panel's button", panel->button);
+        hold("a panel's flyout", panel->flyout);
+        hold("a panel's timer", panel->timer);
+    };
+    hold("the widget", g_widget);
+    hold("its host", g_widgetHost);
+    hold("its timer", g_timer);
+    hold("its text", g_cpuUsageText);
+    hold("its row", g_metricRows[0]);
+    hold("its brush", g_textBrush);
+    hold("the taskbar's grid", g_rootGrid);
+    if (g_geometryCache) hold("the measured taskbar", g_geometryCache->root);
+    holdPanel(g_widgetPanel);
+    std::lock_guard lock(g_copyWindowsMutex);
+    for (auto& [window, owner] : g_copyOwners) {
+        hold("the second widget", owner.copy->view.widget);
+        hold("the second host", owner.copy->view.host);
+        holdPanel(owner.copy->panel);
+    }
+    for (auto& left : leftObjects) left.count = References(left.object);
+}
+void CheckLeftObjects() {
+    for (auto& left : leftObjects) {
+        ULONG count = References(left.object);
+        if (count != left.count)
+            Fail(std::string(left.name) + " was released on another thread: " + std::to_string(left.count) + " -> " +
+                 std::to_string(count));
+    }
+}
 // This thread stands in for the one of Windhawk.
 int Run(int index) {
     if (index < 0 || index >= static_cast<int>(std::size(kOrders))) return 2;
@@ -352,6 +400,9 @@ int Run(int index) {
         if (end == rest.npos) break;
         taskbarThread.join();
         step = 'e';
+        bool left = g_widgetHost != nullptr;
+        HoldLeftObjects();
+        Check(!left || leftObjects.size() >= (order->onBoth ? 12u : order->panel ? 9u : 6u), "the widget did not stay on its thread");
         rest.remove_prefix(end + 1);
         if (rest.empty()) break;
     }
@@ -361,6 +412,7 @@ int Run(int index) {
     Wh_ModUninit();
     unloaded = true;
     if (taskbarThread.joinable()) taskbarThread.join();
+    CheckLeftObjects();
     Check(g_uiTornDown, "unloading reports a failure");
     Check(!g_widget && !g_widgetHost && !g_rootGrid && !g_widgetPanel && !g_geometryCache && !g_timer &&
               !g_placementControlWindow && !g_moveEditorWindow && !g_moveEditor && !g_notificationWindow &&

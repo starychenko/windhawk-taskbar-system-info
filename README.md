@@ -276,7 +276,8 @@ often it happens; where one reading takes long, it is every two seconds at most.
 The list stays in memory and is never saved. Temperature, activity and free
 space of drives other than the system drive are read only while the panel is
 open, so they can sleep. The name of an app is read from its file once, when the
-app is first seen.
+app is first seen. The command line is read only for web browsers, to recognize
+one that another program runs without a window; nothing of it is kept.
 
 Turn off **Keep the details panel ready** to read the apps only while the panel
 is open. The names and the memory still appear at once, the loads after about a
@@ -392,7 +393,10 @@ LibreHardwareMonitor publishes its readings through a web server on your
 computer. When the mod uses it, it asks `127.0.0.1` for the sensor list. That
 request stays on the computer, carries no user name or password and never follows
 a redirect. With **Automatic**, the mod sends it only while a temperature is
-missing from the sources that come first.
+missing from the sources that come first. Without HWiNFO that is so on almost
+every PC, also when LibreHardwareMonitor is not installed: the mod then asks
+again every 30 seconds. To stop these requests, set **Temperature source** to
+anything other than **Automatic** and **LibreHardwareMonitor**.
 
 ## Temperature providers
 
@@ -785,7 +789,8 @@ expired publications skip the copy and discovery resumes when polling returns.
 Registry write times are checked before and after reading to reject concurrent
 changes. Numeric parsing and displayed decimals do not depend on Explorer's locale.
 
-See [the 1.12.0 release notes](docs/releases/1.12.0.md),
+See [the 1.12.1 release notes](docs/releases/1.12.1.md),
+[the 1.12.0 release notes](docs/releases/1.12.0.md),
 [the 1.11.0 release notes](docs/releases/1.11.0.md),
 [the 1.10.0 release notes](docs/releases/1.10.0.md),
 [the 1.9.2 release notes](docs/releases/1.9.2.md),
