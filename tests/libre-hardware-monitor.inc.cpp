@@ -572,7 +572,7 @@ void LhmSockets() {
 void LhmWorkerLifecycle() {
     TemperatureBench bench;
     ModSettings settings;
-    settings.temperatureSource = TemperatureSource::Auto;
+    settings.temperatureSource = TemperatureSource::LibreHardwareMonitor;
     auto logged = [](const wchar_t* text) {
         std::lock_guard lock(fake::retryMutex);
         return std::count_if(fake::logLines.begin(), fake::logLines.end(),
@@ -593,12 +593,18 @@ void LhmWorkerLifecycle() {
         return elapsed;
     };
 
-    // HWiNFO supplies both temperatures: no thread and no connection.
+    // The default source never asks, even with every temperature missing and
+    // the program running: no thread and no connection.
     fake::socketsAllowed = true; fake::socketsOpened = 0;
-    SetMapping({Sensor(1, "CPU"), Sensor(2, "Test GPU")}, {Reading(0, 101, "CPU Package", 72), Reading(1, 102, "GPU Temperature", 55)});
-    for (int i = 0; i < 5; ++i) Check(sample().cpuTempProvider == TemperatureProvider::HwInfoSharedMemory, "HWiNFO stays first");
-    Check(!g_lhm.thread && fake::socketsOpened == 0, "no connection is attempted while HWiNFO supplies everything");
-    fake::mapping.clear();
+    {
+        LoopbackServer server(Answers(HttpOk(LhmMachine())));
+        ModSettings automatic;
+        automatic.lhmPort = server.Port();
+        Check(automatic.temperatureSource == TemperatureSource::Auto, "Automatic is the default source");
+        PrepareTemperatures(automatic);
+        for (int i = 0; i < 5; ++i) { Check(!Temperatures(automatic).cpuTemp, "Automatic has no temperature here"); Sleep(20); }
+        Check(!g_lhm.thread && fake::socketsOpened == 0 && server.connections == 0, "Automatic never connects to LibreHardwareMonitor");
+    }
 
     int port = 0;
     auto useServer = [&](int newPort) { port = newPort; settings.lhmPort = port; };
@@ -611,7 +617,7 @@ void LhmWorkerLifecycle() {
         Check(server.connections == 1, "one request supplies the first readings");
         Check(snapshot.gpuTemp == 44 && snapshot.cpuTempProvider == TemperatureProvider::LibreHardwareMonitor &&
                   snapshot.gpuTempProvider == TemperatureProvider::LibreHardwareMonitor,
-              "missing CPU and GPU temperatures come from LibreHardwareMonitor");
+              "CPU and GPU temperatures come from LibreHardwareMonitor");
         Check(WaitUntil([&] { sample(); return server.connections >= 3; }), "the reading is refreshed");
         Check(logged(L"LibreHardwareMonitor") == 1, "a steady connection is logged once");
 
@@ -700,13 +706,6 @@ void LhmWorkerLifecycle() {
         settings.gpuTempSensor = L"no such sensor";
         Check(explains({processor, card(0, "Test GPU")}, {noGpu}), "a filter without a match is explained");
         settings.gpuTempSensor.clear();
-        SetMapping({Sensor(1, "CPU")}, {Reading(0, 101, "CPU Package", 72)});
-        Check(explains({card(0, "Test GPU")}, {}) && explains({card(0, "Test GPU"), card(1, "Test GPU")}, {several}),
-              "no advice about a CPU temperature that HWiNFO supplies");
-        SetMapping({Sensor(2, "Test GPU")}, {Reading(0, 102, "GPU Temperature", 55)});
-        Check(explains({processor, card(0, nvidia)}, {}) && explains({processor, card(0, "Test GPU"), card(1, "Test GPU")}, {}),
-              "no advice about a GPU temperature that HWiNFO supplies");
-        fake::mapping.clear();
         fake::logLines.clear();
     }
 
@@ -776,7 +775,7 @@ void LhmWorkerLifecycle() {
         fake::logLines.clear();
         auto previous = CurrentSettings();
         auto live = std::make_shared<ModSettings>();
-        live->temperatureSource = TemperatureSource::Auto;
+        live->temperatureSource = TemperatureSource::LibreHardwareMonitor;
         live->lhmPort = server.Port();
         live->updateInterval = 3;
         { std::lock_guard lock(g_settingsMutex); g_settings = live; }
@@ -806,6 +805,17 @@ void LhmWorkerLifecycle() {
         auto changed = next();
         Check(changed.cpuTemp == 58 && readingAge(changed) < 1, "the first sample after a settings change has the temperature");
         Check(logged(L"LibreHardwareMonitor answers") == 2, "one log line for each start");
+        // Back to the default source: the requests end with the settings change.
+        auto automatic = std::make_shared<ModSettings>(*live);
+        automatic->temperatureSource = TemperatureSource::Auto;
+        automatic->updateInterval = 1;
+        { std::lock_guard lock(g_settingsMutex); g_settings = automatic; }
+        WakeMetricsWorker();
+        Sleep(300);
+        before = server.connections;
+        next(); next();
+        Check(next().cpuTempProvider != TemperatureProvider::LibreHardwareMonitor && server.connections == before,
+              "Automatic ends the requests to LibreHardwareMonitor");
         StopMetricsWorker();
         { std::lock_guard lock(g_settingsMutex); g_settings = previous; }
         CacheAdapter();
@@ -849,7 +859,7 @@ void LhmWorkerLifecycle() {
         LoopbackServer server(kSilent);
         auto previous = CurrentSettings();
         auto live = std::make_shared<ModSettings>();
-        live->temperatureSource = TemperatureSource::Auto;
+        live->temperatureSource = TemperatureSource::LibreHardwareMonitor;
         live->lhmPort = server.Port();
         { std::lock_guard lock(g_settingsMutex); g_settings = live; }
         Check(StartMetricsWorker(), "the metrics thread starts");
@@ -968,13 +978,13 @@ void TemperatureSourceMatrix() {
     Check(shows({HwInfoGadgetRegistry, 71, WindowsD3dkmt, 53.5}) && fake::socketsOpened == 0 && !g_lhm.thread,
           "Automatic: Windows supplies a missing GPU temperature without any connection");
     fake::registry.clear();
-    Check(shows({LibreHardwareMonitor, 58, WindowsD3dkmt, 53.5}), "Automatic: LibreHardwareMonitor supplies the CPU, Windows the GPU");
+    Check(shows({CoreTempSharedMemory, 63, WindowsD3dkmt, 53.5}), "Automatic: Core Temp supplies the CPU, Windows the GPU");
     kmtQueryStatus = kStatusNotSupported; g_gpuTemperatureRetry = {};
-    Check(shows({LibreHardwareMonitor, 58, LibreHardwareMonitor, 44}), "Automatic: LibreHardwareMonitor also covers a card Windows cannot read");
-    server.reset(); StopLhmWorker();
-    Check(shows({CoreTempSharedMemory, 63, None, {}}), "Automatic: Core Temp without LibreHardwareMonitor");
+    Check(shows({CoreTempSharedMemory, 63, None, {}}), "Automatic: a card Windows cannot read stays without a temperature");
     fake::namedMappings.clear();
     Check(shows({WindowsThermalZones, 50, None, {}}), "Automatic: thermal zones come last");
+    Check(fake::socketsOpened == 0 && !g_lhm.thread, "Automatic never asks the running LibreHardwareMonitor");
+    server.reset();
     publishHwInfo(); g_hwInfoSharedMemoryCache = {};
     Check(shows({HwInfoSharedMemory, 72, HwInfoSharedMemory, 55}), "Automatic: HWiNFO takes over again");
 
