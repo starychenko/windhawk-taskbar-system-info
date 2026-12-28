@@ -631,7 +631,7 @@ The mod reads Core Temp's standard shared memory. It does not use the separate
 | **Graph and bar color** | Manual color for CPU/GPU graphs and RAM/VRAM bars. |
 | **Warning color** | Manual color for warning readings. |
 | **Critical color** | Manual color for critical readings. |
-| **Text opacity** | Default: 96%. Labels are slightly dimmer; high contrast keeps important content fully visible. |
+| **Text opacity** | Default: 96%. Label transparency is set by their colors; high contrast keeps important content fully visible. |
 
 ### Alerts and sensors
 
@@ -719,6 +719,30 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 
 // ==WindhawkModSettings==
 /*
+- customLabelColors:
+  - cpu: "#CCCCCCCC"
+    $name: CPU
+    "$name:zh-CN": CPU
+    $description: "Color of the CPU label only. Leave empty to use the theme/text color. Accepts #RRGGBB or #AARRGGBB."
+    "$description:zh-CN": "仅用于 CPU 标签文字。留空则使用主题/文本颜色。支持 #RRGGBB 或 #AARRGGBB。"
+  - gpu: "#CCCCCCCC"
+    $name: GPU
+    "$name:zh-CN": GPU
+    $description: "Color of the GPU label only. Leave empty to use the theme/text color. Accepts #RRGGBB or #AARRGGBB."
+    "$description:zh-CN": "仅用于 GPU 标签文字。留空则使用主题/文本颜色。支持 #RRGGBB 或 #AARRGGBB。"
+  - memory: "#CCCCCCCC"
+    $name: Memory
+    "$name:zh-CN": 内存
+    $description: "Color of the RAM and VRAM labels only. Leave empty to use the theme/text color. Accepts #RRGGBB or #AARRGGBB."
+    "$description:zh-CN": "仅用于 RAM 和 VRAM 标签文字。留空则使用主题/文本颜色。支持 #RRGGBB 或 #AARRGGBB。"
+  - network: "#CCCCCCCC"
+    $name: Network speed
+    "$name:zh-CN": 网络速度
+    $description: "Color of the download/upload labels only. Leave empty to use the theme/text color. Accepts #RRGGBB or #AARRGGBB."
+    "$description:zh-CN": "仅用于下载/上传标签文字。留空则使用主题/文本颜色。支持 #RRGGBB 或 #AARRGGBB。"
+  $name: Custom label colors
+  "$name:zh-CN": 自定义标签颜色
+
 - width: 410
   $name: Widget width
   $name:uk-UA: Ширина блока
@@ -876,8 +900,8 @@ Released under [GPL-3.0](https://github.com/starychenko/windhawk-taskbar-system-
 - textOpacity: 96
   $name: Text opacity
   $name:uk-UA: Прозорість тексту
-  $description: "From 0 to 100 percent. Metric labels are intentionally slightly dimmer; Windows high-contrast mode keeps important content fully visible."
-  $description:uk-UA: "Від 0 до 100 відсотків. Підписи показуються трохи тьмяніше; у висококонтрастному режимі важливі значення залишаються повністю видимими."
+  $description: "From 0 to 100 percent. Label transparency is set by their colors; Windows high-contrast mode keeps important content fully visible."
+  $description:uk-UA: "Від 0 до 100 відсотків. Прозорість підписів задається їхніми кольорами; у висококонтрастному режимі важливі значення залишаються повністю видимими."
 
 - cpuWarningTemp: 75
   $name: CPU temperature warning
@@ -1176,6 +1200,10 @@ struct ModSettings {
     std::wstring moveHotkey;
     std::wstring fontFamily;
     std::wstring textColor;
+    std::wstring cpuLabelColor;
+    std::wstring gpuLabelColor;
+    std::wstring memoryLabelColor;
+    std::wstring networkLabelColor;
     std::wstring graphColor;
     std::wstring warningColor;
     std::wstring criticalColor;
@@ -1511,6 +1539,10 @@ void LoadSettings() {
     settings.moveHotkey = GetStringSetting(L"moveHotkey");
     settings.fontFamily = GetStringSetting(L"fontFamily");
     settings.textColor = GetStringSetting(L"textColor");
+    settings.cpuLabelColor = GetStringSetting(L"customLabelColors.cpu");
+    settings.gpuLabelColor = GetStringSetting(L"customLabelColors.gpu");
+    settings.memoryLabelColor = GetStringSetting(L"customLabelColors.memory");
+    settings.networkLabelColor = GetStringSetting(L"customLabelColors.network");
     settings.graphColor = GetStringSetting(L"graphColor");
     settings.warningColor = GetStringSetting(L"warningColor");
     settings.criticalColor = GetStringSetting(L"criticalColor");
@@ -1571,6 +1603,14 @@ void LoadSettings() {
     if (!settings.textColor.empty() && !ParseColor(settings.textColor)) {
         Wh_Log(L"Invalid text color; using the system color");
         settings.textColor.clear();
+    }
+    for (auto* color :
+         {&settings.cpuLabelColor, &settings.gpuLabelColor,
+          &settings.memoryLabelColor, &settings.networkLabelColor}) {
+        if (!color->empty() && !ParseColor(*color)) {
+            Wh_Log(L"Invalid label color; using the theme/text color");
+            color->clear();
+        }
     }
     if (!ParseColor(settings.graphColor)) {
         Wh_Log(L"Invalid graph color; using the default");
@@ -8179,7 +8219,6 @@ void ApplyCachedBrushesToVisuals() {
 }
 
 struct ThemeOpacityValues {
-    double label;
     double value;
     double graph;
     double track;
@@ -8190,22 +8229,14 @@ constexpr ThemeOpacityValues ResolveThemeOpacities(bool highContrast,
                                                     int textOpacityPercent) {
     double textOpacity =
         static_cast<double>(textOpacityPercent) / 100.0;
-    return highContrast
-               ? ThemeOpacityValues{1.0, 1.0, 1.0, 0.45, 1.0}
-               : ThemeOpacityValues{textOpacity * 0.62, textOpacity, 0.78,
-                                    0.18, 0.76};
+    return highContrast ? ThemeOpacityValues{1.0, 1.0, 0.45, 1.0}
+                        : ThemeOpacityValues{textOpacity, 0.78, 0.18, 0.76};
 }
 
 void ApplyThemeOpacities(const ModSettings& settings) {
     bool highContrast = settings.adaptiveColors && g_cachedHighContrast;
     ThemeOpacityValues opacities =
         ResolveThemeOpacities(highContrast, settings.textOpacity);
-    for (TextBlock label : {g_cpuLabel, g_gpuLabel, g_ramLabel, g_vramLabel,
-                            g_netDownLabel, g_netUpLabel}) {
-        if (label) {
-            label.Opacity(opacities.label);
-        }
-    }
     for (TextBlock value :
          {g_cpuUsageText, g_cpuTempText, g_gpuUsageText, g_gpuTempText,
           g_ramPercentText, g_ramCapacityText, g_vramPercentText,
@@ -8896,10 +8927,24 @@ void StyleWidgetElements(const WidgetElements& view,
         text.FontSize(settings.fontSize);
         text.FontWeight(label ? Text::FontWeights::SemiBold()
                               : Text::FontWeights::Normal());
-        text.Opacity(label ? opacity.label : opacity.value);
+        text.Opacity(label ? 1.0 : opacity.value);
         text.TextWrapping(TextWrapping::NoWrap);
         text.TextTrimming(TextTrimming::CharacterEllipsis);
-        if (textBrush)
+        std::optional<Color> labelColor;
+        if (label && !highContrast) {
+            const std::wstring* colorSetting = &settings.networkLabelColor;
+            if (i == 0)
+                colorSetting = &settings.cpuLabelColor;
+            else if (i == 6)
+                colorSetting = &settings.gpuLabelColor;
+            else if (i == 3 || i == 9)
+                colorSetting = &settings.memoryLabelColor;
+            if (!colorSetting->empty())
+                labelColor = ParseColor(*colorSetting);
+        }
+        if (labelColor)
+            text.Foreground(SolidColorBrush(*labelColor));
+        else if (textBrush)
             text.Foreground(textBrush);
         else
             text.ClearValue(TextBlock::ForegroundProperty());
