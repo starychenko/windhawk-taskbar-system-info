@@ -154,7 +154,7 @@ def main() -> int:
 
     expected = {
         "id": "taskbar-system-info",
-        "version": "1.12.1",
+        "version": "1.12.2",
         "author": "Yevhenii Starychenko",
         "github": "https://github.com/starychenko",
         "license": "GPL-3.0",
@@ -416,6 +416,11 @@ def main() -> int:
         "ReadHwInfoSharedMemory(",
         "ReadHwInfoGadgetRegistry(",
     ]
+    # The catalog wants no request to LibreHardwareMonitor by default.
+    assert temperature_dispatch.count("ReadLibreHardwareMonitor(") == 1
+    assert "TemperatureSource::Auto" not in extract_cpp_function(
+        source, "PrepareTemperatures"
+    )
     assert "ResolveGpuTemperatureAdapterName(settings)" in temperature_dispatch
     assert "ReadHwInfoTemperatures(snapshot, settings, gpuAdapterName," in temperature_dispatch
     assert "LogHwInfoGpuTemperatureMismatch" in temperature_dispatch
